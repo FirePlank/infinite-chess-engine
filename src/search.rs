@@ -2521,14 +2521,17 @@ fn search_with_searcher(
                     break;
                 }
 
+                // The window follows the bound just found (as Stockfish's) instead of
+                // widening around the last depth's score: a fail low ends it at the old lower
+                // edge, a fail high starts it a window below the old upper edge.
                 if result <= alpha {
-                    // Failed low - widen alpha
                     window_size *= aspiration_fail_mult();
-                    alpha = searcher.prev_score - window_size;
+                    beta = alpha;
+                    alpha = (result - window_size).max(-INFINITY);
                 } else if result >= beta {
-                    // Failed high - widen beta
                     window_size *= aspiration_fail_mult();
-                    beta = searcher.prev_score + window_size;
+                    alpha = (beta - window_size).max(alpha);
+                    beta = (result + window_size).min(INFINITY);
                 } else {
                     // Score within window
                     break;
