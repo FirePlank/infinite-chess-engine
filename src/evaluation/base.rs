@@ -651,9 +651,6 @@ pub fn evaluate(game: &GameState) -> i32 {
     if !crate::eval_net::enabled() || net_off(game) {
         return evaluate_inner(game);
     }
-    if let Some(score) = crate::eval_net::standalone_score(game) {
-        return score;
-    }
     let mut fc = crate::eval_net::FeatureCollector::default();
     let score = evaluate_inner_traced(game, &mut fc);
     crate::eval_net::generic_score(game, &fc, score)

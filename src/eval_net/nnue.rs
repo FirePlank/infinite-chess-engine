@@ -2,8 +2,7 @@
 //! (own/enemy x type x its offset from a view's first royal, log-bucketed per axis), summed
 //! into one accumulator per view with shared weights; a head reads both views' activations
 //! after the Stage-A inputs and gives the side-to-move score. Integer and exact, so
-//! `evalnet/train_nnue.py` reproduces every output. A blob with no Stage-A inputs is a
-//! standalone net: its score is the evaluation, and the generic evaluator's pass is skipped.
+//! `evalnet/train_nnue.py` reproduces every output.
 //!
 //! Accumulators are kept per thread on a stack indexed by the game's ply and checked by
 //! hash: a position applies the board changes `make_move` logged since its nearest cached
@@ -21,7 +20,7 @@ pub const NT: usize = 20;
 pub const AXIS: usize = 15;
 pub const BUCKETS: usize = AXIS * AXIS;
 pub const NUM_SPARSE: usize = 2 * NT * BUCKETS;
-pub const ACC: usize = 256;
+pub const ACC: usize = 128;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
 pub const QA: i16 = 64;
@@ -31,8 +30,6 @@ pub const HEAD_IN: usize = DENSE + 2 * ACC;
 pub const BLEND: i32 = 50;
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
-/// Sealed into the schema of a head that reads the accumulators alone.
-const STANDALONE_TAG: u64 = 0x0053_4100_0000_0000;
 
 /// Exact offsets within 3 squares, then sign x (4-7, 8-15, 16-63, 64+).
 #[inline]
@@ -196,8 +193,6 @@ pub struct Nnue {
     /// `NUM_SPARSE` rows of `ACC` weights, then the zero row.
     ft_w: Box<[i16]>,
     ft_b: [i16; ACC],
-    /// Stage-A inputs the head reads before the accumulators: `DENSE`, or 0 when standalone.
-    dense: usize,
     head: EvalNetWeights,
 }
 
@@ -216,11 +211,9 @@ impl Nnue {
         if data.get(..8) != Some(&MAGIC[..]) {
             return Err("bad magic");
         }
-        let dense = rd(16)? as usize;
-        if rd(8)? as usize != NUM_SPARSE || rd(12)? as usize != ACC || (dense != DENSE && dense != 0) {
+        if rd(8)? as usize != NUM_SPARSE || rd(12)? as usize != ACC || rd(16)? as usize != DENSE {
             return Err("layout mismatch");
         }
-        let schema = schema_hash() ^ if dense == 0 { STANDALONE_TAG } else { 0 };
         let ft = 20;
         let n = NUM_SPARSE * ACC;
         let i16s = |at: usize, len: usize| -> Result<Vec<i16>, &'static str> {
@@ -231,22 +224,15 @@ impl Nnue {
         ft_w.resize(n + ACC, 0);
         let mut ft_b = [0i16; ACC];
         ft_b.copy_from_slice(&i16s(ft + 2 * n, ACC)?);
-        let head = EvalNetWeights::from_bytes(&data[ft + 2 * (n + ACC)..], dense + 2 * ACC, schema)?;
+        let head = EvalNetWeights::from_bytes(&data[ft + 2 * (n + ACC)..], HEAD_IN, schema_hash())?;
         if !head.perspective {
             return Err("head must be a perspective net");
         }
         Ok(Nnue {
             ft_w: ft_w.into_boxed_slice(),
             ft_b,
-            dense,
             head,
         })
-    }
-
-    /// True when the head needs no Stage-A inputs, so no evaluator pass.
-    #[inline]
-    pub fn standalone(&self) -> bool {
-        self.dense == 0
     }
 
     /// Adds (ADD) or subtracts the weight rows of `feats` into `acc`, wrapping like the
@@ -364,9 +350,6 @@ impl Nnue {
 
     /// Side-to-move score in centipawns, or None when a side has no royal.
     pub fn evaluate(&self, game: &GameState, fc: &FeatureCollector) -> Option<i32> {
-        if self.standalone() {
-            return self.evaluate_dense(game, &[]);
-        }
         self.evaluate_dense(game, &super::net_inputs(game, fc, DENSE, true))
     }
 
@@ -376,18 +359,17 @@ impl Nnue {
             return None;
         };
         let acc = self.accumulators(game, [(wk.x, wk.y), (bk.x, bk.y)]);
-        let n = self.dense;
         let mut x = [0i16; pad32(HEAD_IN)];
-        x[..n].copy_from_slice(&dense[..n]);
+        x[..DENSE].copy_from_slice(&dense[..DENSE]);
         // Side to move's view first.
         let us = usize::from(game.turn != PlayerColor::White);
-        for (o, &a) in x[n..n + ACC].iter_mut().zip(&acc[us]) {
+        for (o, &a) in x[DENSE..DENSE + ACC].iter_mut().zip(&acc[us]) {
             *o = a.clamp(0, QA);
         }
-        for (o, &a) in x[n + ACC..n + 2 * ACC].iter_mut().zip(&acc[1 - us]) {
+        for (o, &a) in x[DENSE + ACC..HEAD_IN].iter_mut().zip(&acc[1 - us]) {
             *o = a.clamp(0, QA);
         }
-        Some(super::inference::forward(&self.head, &x[..n + 2 * ACC]))
+        Some(super::inference::forward(&self.head, &x[..HEAD_IN]))
     }
 
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
@@ -452,7 +434,6 @@ mod tests {
         Nnue {
             ft_w: ft_w.into_boxed_slice(),
             ft_b: [3; ACC],
-            dense: DENSE,
             head: EvalNetWeights::from_bytes(&blob, HEAD_IN, schema_hash()).unwrap(),
         }
     }
