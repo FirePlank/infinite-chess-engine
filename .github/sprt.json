@@ -1,11 +1,11 @@
 {
-  "name": "664_nnue_pawn_promo",
-  "old": "377a99dc322f82436a39d7a7ad26864a734a0dbd",
-  "games": 4000,
+  "name": "653_bugfix_bundle",
+  "old": "8b72258b",
+  "games": 2000,
   "shards": 40,
-  "variants": "base_only",
+  "variants": "site",
   "tc": "10+0.1",
-  "elo0": 0,
-  "elo1": 5,
-  "adjudication": 0
+  "elo0": -10,
+  "elo1": 0,
+  "adjudication": 1000
 }
