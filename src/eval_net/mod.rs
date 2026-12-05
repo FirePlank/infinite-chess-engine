@@ -45,6 +45,9 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
     let Some(nn) = nnue::NNUE.as_ref() else {
         return score + sign * residual_of(net, game, fc);
     };
+    if nn.standalone() {
+        return score + sign * residual_of(net, game, fc);
+    }
     let x = net_inputs(game, fc, nnue::DENSE, true);
     let r = if net.n_in == nnue::DENSE && net.perspective {
         residual_from(net, game, &x)
@@ -52,6 +55,17 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
         residual_of(net, game, fc)
     };
     nn.blend(game, &x, score + sign * r)
+}
+
+/// The standalone NNUE's side-to-move score: the whole evaluation, with no evaluator pass.
+/// None when the embedded net needs that pass, or a side has no royal to anchor on.
+#[inline]
+pub fn standalone_score(game: &crate::game::GameState) -> Option<i32> {
+    let nn = nnue::NNUE.as_ref()?;
+    if !nn.standalone() {
+        return None;
+    }
+    nn.evaluate_dense(game, &[])
 }
 
 /// Capped net residual in centipawns, White-ahead.
