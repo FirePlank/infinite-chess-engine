@@ -1,5 +1,6 @@
 //! Board NNUE blended with the generic evaluator. Every coloured piece is a sparse feature
-//! (own/enemy x type x its offset from a view's first royal, log-bucketed per axis), summed
+//! (own/enemy x type x its offset from a view's first royal, log-bucketed per axis), and a
+//! pawn is a second one (own/enemy x its distance to promotion x its file offset), summed
 //! into one accumulator per view with shared weights; a head reads both views' activations
 //! after the Stage-A inputs and gives the side-to-move score. Integer and exact, so
 //! `evalnet/train_nnue.py` reproduces every output.
@@ -11,7 +12,7 @@
 
 use super::features::{FeatureCollector, TAC_NET_INPUTS, tac_net_schema_hash};
 use super::weights::{EvalNetWeights, pad32};
-use crate::board::{Piece, PlayerColor};
+use crate::board::{Piece, PieceType, PlayerColor};
 use crate::game::GameState;
 use once_cell::sync::Lazy;
 
@@ -19,7 +20,11 @@ use once_cell::sync::Lazy;
 pub const NT: usize = 20;
 pub const AXIS: usize = 15;
 pub const BUCKETS: usize = AXIS * AXIS;
-pub const NUM_SPARSE: usize = 2 * NT * BUCKETS;
+/// Features of a piece's offset from the anchor; the pawn promotion features follow them.
+pub const NUM_BOARD: usize = 2 * NT * BUCKETS;
+/// Bands of a pawn's distance to promotion: 1 to 6 exact, 7-9, 10 and more.
+pub const PROMO_BANDS: usize = 8;
+pub const NUM_SPARSE: usize = NUM_BOARD + 2 * PROMO_BANDS * AXIS;
 pub const ACC: usize = 128;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
@@ -112,6 +117,33 @@ fn feature(white_view: bool, (ax, ay): (i64, i64), x: i64, y: i64, p: Piece) -> 
     )
 }
 
+/// The band of a pawn's distance to the promotion rank ahead of it; None for other pieces
+/// and for a pawn with no promotion rank ahead.
+#[inline(always)]
+fn promo_band(game: &GameState, y: i64, p: Piece) -> Option<usize> {
+    if p.piece_type() != PieceType::Pawn {
+        return None;
+    }
+    let d = match p.color() {
+        PlayerColor::White => game.white_promo_rank_for(y).saturating_sub(y),
+        PlayerColor::Black => y.saturating_sub(game.black_promo_rank_for(y)),
+        PlayerColor::Neutral => return None,
+    };
+    match d {
+        1..=6 => Some(d as usize - 1),
+        7..=9 => Some(6),
+        10.. => Some(7),
+        _ => None,
+    }
+}
+
+/// The promotion feature of the pawn `p` on file `x`, `band` from `promo_band`.
+#[inline(always)]
+fn pawn_feature(white_view: bool, ax: i64, x: i64, p: Piece, band: usize) -> u16 {
+    let own = (p.color() == PlayerColor::White) == white_view;
+    (NUM_BOARD + (usize::from(!own) * PROMO_BANDS + band) * AXIS + bucket_fast(x.saturating_sub(ax))) as u16
+}
+
 /// Calls `f` with every sparse feature of `view`; false when `view` has no royal.
 pub fn for_each_feature(game: &GameState, view: PlayerColor, mut f: impl FnMut(usize)) -> bool {
     let royals = if view == PlayerColor::White {
@@ -127,6 +159,9 @@ pub fn for_each_feature(game: &GameState, view: PlayerColor, mut f: impl FnMut(u
             && i != ZERO_ROW
         {
             f(i as usize);
+        }
+        if let Some(band) = promo_band(game, y, p) {
+            f(pawn_feature(view == PlayerColor::White, k.x, x, p, band) as usize);
         }
     }
     true
@@ -272,10 +307,16 @@ impl Nnue {
             feats[0][n] = fw;
             feats[1][n] = feature(false, anchors[1], x, y, p).unwrap_or(ZERO_ROW);
             n += 1;
-            if n == CHUNK {
+            if let Some(band) = promo_band(game, y, p) {
+                feats[0][n] = pawn_feature(true, anchors[0].0, x, p, band);
+                feats[1][n] = pawn_feature(false, anchors[1].0, x, p, band);
+                n += 1;
+            }
+            // A piece adds at most two features per view.
+            if n >= CHUNK - 1 {
                 for v in 0..2 {
                     if !done[v] {
-                        self.rows::<true>(&mut acc[v], &feats[v]);
+                        self.rows::<true>(&mut acc[v], &feats[v][..n]);
                     }
                 }
                 n = 0;
@@ -318,13 +359,18 @@ impl Nnue {
                         }
                         acc[v] = ek.acc[v];
                         done[v] = true;
-                        let mut ops = [[0u16; 6 * MAX_BACK]; 2];
+                        let mut ops = [[0u16; 12 * MAX_BACK]; 2];
                         let mut n = [0usize; 2];
                         for d in &game.nnue_log[k..ply] {
                             for &(x, y, p, added) in &d.ops[..d.n as usize] {
-                                if let Some(f) = feature(v == 0, anchors[v], x, y, Piece::from_packed(p)) {
-                                    let s = usize::from(!added);
+                                let p = Piece::from_packed(p);
+                                let s = usize::from(!added);
+                                if let Some(f) = feature(v == 0, anchors[v], x, y, p) {
                                     ops[s][n[s]] = f;
+                                    n[s] += 1;
+                                }
+                                if let Some(band) = promo_band(game, y, p) {
+                                    ops[s][n[s]] = pawn_feature(v == 0, anchors[v].0, x, p, band);
                                     n[s] += 1;
                                 }
                             }
