@@ -41,23 +41,26 @@ struct SkillConfig {
 
 /// Site levels 1..7; level 8 bypasses the limiter for the full parallel search.
 const SKILL_CONFIGS: [SkillConfig; 7] = [
+    // 1: a beginner. One move deep and one capture into an exchange; may leave a
+    // piece en prise and picks loosely among moves it scores about equal.
     SkillConfig {
         depth_cap: Some(1),
         endgame_depth_bonus: 0,
         mop_up_depth_bonus: 4,
-        candidates: 24,
+        candidates: 28,
         intermediate: 0,
         advanced: 0,
         infinite: 0,
         textbook: 100,
         far_reduction: 2,
         qs_limit: Some(1),
-        far_sight: 10,
-        temperature: 25.0,
-        material_slack: 250,
-        max_conversion_cp_loss: 600,
-        mate_distance_temperature: 8.0,
+        far_sight: 5,
+        temperature: 38.0,
+        material_slack: 400,
+        max_conversion_cp_loss: 750,
+        mate_distance_temperature: 10.0,
     },
+    // 2: one move deep; basic chess plus some development and placement.
     SkillConfig {
         depth_cap: Some(1),
         endgame_depth_bonus: 0,
@@ -75,6 +78,7 @@ const SKILL_CONFIGS: [SkillConfig; 7] = [
         max_conversion_cp_loss: 475,
         mate_distance_temperature: 6.0,
     },
+    // 3: reads the reply to its move and two captures into an exchange.
     SkillConfig {
         depth_cap: Some(2),
         endgame_depth_bonus: 0,
@@ -143,11 +147,12 @@ const SKILL_CONFIGS: [SkillConfig; 7] = [
         max_conversion_cp_loss: 145,
         mate_distance_temperature: 0.8,
     },
+    // 7: the full evaluation and search, choosing between its two best moves.
     SkillConfig {
         depth_cap: Some(14),
         endgame_depth_bonus: 3,
         mop_up_depth_bonus: 3,
-        candidates: 4,
+        candidates: 2,
         intermediate: 100,
         advanced: 100,
         infinite: 100,
@@ -155,7 +160,7 @@ const SKILL_CONFIGS: [SkillConfig; 7] = [
         far_reduction: 0,
         qs_limit: None,
         far_sight: 100,
-        temperature: 2.0,
+        temperature: 1.5,
         material_slack: 10,
         max_conversion_cp_loss: 90,
         mate_distance_temperature: 0.25,
