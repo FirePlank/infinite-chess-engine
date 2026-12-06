@@ -5268,18 +5268,19 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // Quiet futility: skip moves that can't raise alpha
                 if !in_check && adj_lmr_depth < 13 && !is_obstocean_breakout {
-                    let no_best = if best_move.is_none() { 161 } else { 0 };
-                    // Obstocean wants more quiets searched (its LMP count is larger too).
-                    let per_depth =
-                        if game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean {
-                            160
-                        } else {
-                            127
-                        };
-                    let futility_value = static_eval + 42 + no_best + per_depth * adj_lmr_depth;
+                    use crate::evaluation::eval_kind::EvalKind;
+                    // (base, no-best bonus, per depth, per depth of the skip test). Obstocean
+                    // wants more quiets searched; the generic NNUE blend drifts 0.83x per quiet.
+                    let (base, nb, per_depth, skip_per) = match game.eval_kind {
+                        EvalKind::Obstocean => (42, 161, 160, 127),
+                        EvalKind::Generic => (35, 134, 105, 105),
+                        _ => (42, 161, 127, 127),
+                    };
+                    let no_best = if best_move.is_none() { nb } else { 0 };
+                    let futility_value = static_eval + base + no_best + per_depth * adj_lmr_depth;
                     // Hopeless even with two plies of history credit: the later quiets
                     // are ordered worse and searched shallower, so stop generating them.
-                    if static_eval + 42 + no_best + 127 * (lmr_depth + 2) <= alpha {
+                    if static_eval + base + no_best + skip_per * (lmr_depth + 2) <= alpha {
                         movegen.skip_quiet_moves();
                     }
                     if futility_value <= alpha {
