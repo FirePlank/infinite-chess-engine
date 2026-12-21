@@ -4945,9 +4945,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // If we have a good enough capture and a reduced search returns a value
     // much above beta, we can prune.
     let prob_cut_beta = beta + probcut_margin() - if improving { probcut_improving() } else { 0 };
-    // Guard: don't ProbCut when beta is a mate score
-    if !is_pv
-        && !in_check
+    // Guard: don't ProbCut when beta is a mate score. PV nodes ProbCut too (Stockfish).
+    if !in_check
         && depth >= probcut_min_depth()
         && !is_decisive(beta)
         && tt_value.is_none_or(|v| v >= prob_cut_beta)
@@ -5489,6 +5488,19 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             extension = 1;
         }
 
+        // On the PV, a well-rated recapture on the square just taken on is near-forced;
+        // extending it resolves the exchange before the horizon (Stockfish).
+        if extension == 0
+            && is_pv
+            && ply > 0
+            && searcher.capture_history_stack[ply - 1]
+            && searcher.move_history[ply - 1].is_some_and(|pm| pm.to == m.to)
+            && let Some(cap) = captured_type.filter(|c| !c.is_neutral_type())
+            && searcher.capture_history[p_type as usize][cap as usize] > 6300
+        {
+            extension = 1;
+        }
+
         // Past twice the root depth, extensions have already stacked up a long forced
         // line; stop growing it so one branch cannot eat the whole iteration.
         let root_depth = searcher.hot.root_depth;
@@ -5625,9 +5637,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         searcher.stat_score_stack[ply],
                         searcher.stat_score_stack[ply - 1],
                     );
-                    if cur >= -100 && parent < -112 {
+                    if cur >= -1000 && parent < -1120 {
                         reduction -= 1;
-                    } else if parent >= -125 && cur < -138 {
+                    } else if parent >= -1250 && cur < -1380 {
                         reduction += 1;
                     }
                 }
