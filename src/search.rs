@@ -476,86 +476,6 @@ fn get_lmr(depth: usize, moves: usize) -> i32 {
 #[cfg(feature = "multithreading")]
 pub(crate) static USE_SHARED_TT: AtomicBool = AtomicBool::new(false);
 
-/// Shallowest node whose moves threads split between them.
-#[cfg(feature = "multithreading")]
-const SPLIT_MIN_DEPTH: usize = 4;
-
-/// Work splitting between threads (after Kerrigan's simplified ABDADA). Late moves being
-/// searched are marked here; a thread coming to one leaves it to the end of its list and
-/// then takes the other's result instead of repeating its work.
-#[cfg(feature = "multithreading")]
-mod split {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    const BITS: u32 = 15;
-    static BUSY: [AtomicU64; 1 << BITS] = [const { AtomicU64::new(0) }; 1 << BITS];
-
-    /// Whether this search shares its work with other threads.
-    #[inline]
-    pub fn on() -> bool {
-        super::USE_SHARED_TT.load(Relaxed)
-    }
-
-    pub fn key(hash: u64, m: &super::Move, depth: usize) -> u64 {
-        const K: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut h = hash ^ depth as u64;
-        for v in [m.from.x, m.from.y, m.to.x, m.to.y, m.promotion.map_or(0, |p| p as i64)] {
-            h = (h.rotate_left(23) ^ v as u64).wrapping_mul(K);
-        }
-        h | 1
-    }
-
-    #[inline]
-    fn slot(key: u64) -> &'static AtomicU64 {
-        &BUSY[(key >> (64 - BITS)) as usize]
-    }
-
-    pub fn is_busy(key: u64) -> bool {
-        slot(key).load(Relaxed) == key
-    }
-
-    pub fn start(key: u64) {
-        slot(key).store(key, Relaxed);
-    }
-
-    const RESULT_BITS: u32 = 17;
-    /// Moves that failed low: key xor data, and data = score, thread and search counter.
-    static RESULTS: [[AtomicU64; 2]; 1 << RESULT_BITS] =
-        [const { [const { AtomicU64::new(0) }; 2] }; 1 << RESULT_BITS];
-    static SEARCH: AtomicU64 = AtomicU64::new(0);
-
-    /// Forgets the results of earlier searches.
-    pub fn new_search() {
-        SEARCH.fetch_add(1, Relaxed);
-    }
-
-    fn tag(thread: usize) -> u64 {
-        (SEARCH.load(Relaxed) << 16 | thread as u64 & 0xFFFF) << 32
-    }
-
-    /// Ends the search of a move by `thread`, which scored `score` against `alpha`.
-    pub fn finish(key: u64, thread: usize, score: i32, alpha: i32, stopped: bool) {
-        if is_busy(key) {
-            slot(key).store(0, Relaxed);
-        }
-        if !stopped && score <= alpha && !super::is_decisive(score) {
-            let data = tag(thread) | score as u32 as u64;
-            let e = &RESULTS[(key >> (64 - RESULT_BITS)) as usize];
-            e[0].store(key ^ data, Relaxed);
-            e[1].store(data, Relaxed);
-        }
-    }
-
-    /// The score a move failed low with in another thread, if that is at most `alpha`.
-    /// The TT cannot stand in: internal reductions store a child shallower than asked for.
-    pub fn failed_low(key: u64, thread: usize, alpha: i32) -> Option<i32> {
-        let e = &RESULTS[(key >> (64 - RESULT_BITS)) as usize];
-        let data = e[1].load(Relaxed);
-        let (score, tag, own) = (data as u32 as i32, data >> 32, tag(thread) >> 32);
-        (e[0].load(Relaxed) ^ data == key && tag >> 16 == own >> 16 && tag != own && score <= alpha)
-            .then_some(score)
-    }
-}
-
 /// Routes a single-threaded search through the shared table, so the wasm harness
 /// can time the per-thread cost of the build the site runs with helper threads.
 #[cfg(all(feature = "multithreading", feature = "bench_positions"))]
@@ -1485,7 +1405,6 @@ impl Searcher {
             && let Some(tt) = SHARED_TT.get()
         {
             tt.increment_age();
-            split::new_search();
         }
         self.tt.increment_age();
 
@@ -2533,8 +2452,24 @@ fn search_with_searcher(
     let mut best_score = -INFINITY;
     let mut prev_root_move_coords: Option<(i64, i64, i64, i64)> = None;
 
+    // Lazy SMP: odd-indexed helpers start one depth deeper, so the threads diverge
+    // instead of all re-walking the same iteration.
+    let start_depth = if searcher.thread_id > 0 && searcher.thread_id % 2 == 1 {
+        2.min(max_depth) // Odd helpers skip depth 1
+    } else {
+        1
+    };
+
     // Iterative deepening with aspiration windows
-    for depth in 1..=max_depth {
+    for base_depth in start_depth..=max_depth {
+        // Odd helpers run one depth ahead, so the TT fills with entries at a spread
+        // of depths rather than all at the same one.
+        let depth = if searcher.thread_id > 0 && searcher.thread_id % 2 == 1 {
+            (base_depth + 1).min(max_depth)
+        } else {
+            base_depth
+        };
+
         searcher.reset_for_iteration();
         searcher.hot.iter_start_ms = searcher.hot.timer.elapsed_ms() as f64;
 
@@ -2610,7 +2545,8 @@ fn search_with_searcher(
         };
 
         // After first completed depth, allow time stops for subsequent depths
-        if depth == 1 {
+        // For helpers starting at depth 2, this triggers after their first iteration
+        if base_depth == start_depth {
             searcher.hot.min_depth_required = 0;
         }
 
@@ -4060,11 +3996,7 @@ fn negamax_root(
     let mut best_move: Option<Move> = None;
     let mut legal_moves = 0;
 
-    // As in `negamax`: moves another thread is searching come last.
-    let mut order: std::collections::VecDeque<(usize, usize)> =
-        (0..moves.len()).map(|i| (i, 0)).collect();
-    while let Some((move_idx, put_no)) = order.pop_front() {
-        let m = &moves[move_idx];
+    for (move_idx, m) in moves.iter().enumerate() {
         // Skip excluded moves (for MultiPV subsequent passes)
         if !searcher.excluded_moves.is_empty() {
             let coords = (m.from.x, m.from.y, m.to.x, m.to.y);
@@ -4073,27 +4005,11 @@ fn negamax_root(
             }
         }
 
-        #[cfg(feature = "multithreading")]
-        let split_key = (legal_moves > 0 && split::on()).then(|| split::key(hash, m, depth));
-        #[cfg(feature = "multithreading")]
-        if put_no == 0 && split_key.is_some_and(split::is_busy) {
-            legal_moves += 1;
-            order.push_back((move_idx, legal_moves));
-            continue;
-        }
-        #[cfg(feature = "multithreading")]
-        if let Some(v) = split_key.and_then(|k| split::failed_low(k, searcher.thread_id, alpha)) {
-            if put_no == 0 {
-                legal_moves += 1;
-            }
-            if v > best_score {
-                best_score = v;
-                best_move = Some(*m);
-            }
-            continue;
-        }
-
         let nodes_before_move = searcher.hot.nodes;
+
+        // Note: All threads search all moves. Thread variation comes from:
+        // 1. Shared TT - threads benefit from each other's entries
+        // 2. Slight timing differences - threads finish at different points
 
         let root_is_capture = game.is_en_passant(m)
             || game
@@ -4111,11 +4027,8 @@ fn negamax_root(
 
         let victim = captured_type_at(game, m);
         let undo = game.make_move(m);
-        if put_no == 0 {
-            legal_moves += 1;
-        }
-        let move_no = if put_no > 0 { put_no } else { legal_moves };
-        let slots = enter_root_move(searcher, m, in_check, root_is_capture, victim, move_no);
+        legal_moves += 1;
+        let slots = enter_root_move(searcher, m, in_check, root_is_capture, victim, legal_moves);
 
         let score;
         if legal_moves == 1 {
@@ -4143,7 +4056,7 @@ fn negamax_root(
                     crate::evaluation::eval_kind::EvalKind::Chess
                         | crate::evaluation::eval_kind::EvalKind::PawnHorde
                 )
-                && move_no >= 4
+                && legal_moves >= 4
                 && !in_check
                 && !root_is_capture
                 && m.promotion.is_none()
@@ -4151,15 +4064,11 @@ fn negamax_root(
             {
                 // History moves it as in the interior: a move that keeps producing
                 // cutoffs is reduced less, a known failure more.
-                (get_lmr(depth, move_no) - 1 - root_hist / 4096).clamp(0, depth as i32 - 2)
+                (get_lmr(depth, legal_moves) - 1 - root_hist / 4096).clamp(0, depth as i32 - 2)
                     as usize
             } else {
                 0
             };
-            #[cfg(feature = "multithreading")]
-            if let Some(k) = split_key {
-                split::start(k);
-            }
             // PVS: Null window first, then re-search if it improves alpha
             searcher.reduction_stack[0] = root_r as i32;
             let mut s = -negamax(&mut NegamaxContext {
@@ -4204,10 +4113,6 @@ fn negamax_root(
                 });
             }
             score = s;
-            #[cfg(feature = "multithreading")]
-            if let Some(k) = split_key {
-                split::finish(k, searcher.thread_id, s, alpha, searcher.hot.stopped);
-            }
         }
 
         game.undo_move(m, undo);
@@ -5217,28 +5122,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         .fold(0, |acc, &t| acc | 1 << t as u32),
     };
 
-    // With several threads: late moves another one is searching, put off to the end with
-    // the move number each had (see `split`).
-    #[cfg(feature = "multithreading")]
-    let split_depth =
-        (depth >= SPLIT_MIN_DEPTH && split::on() && searcher.skill_far_sight >= 100).then_some(depth);
-    let mut put_off: Vec<(Move, usize)> = Vec::new();
-    let mut last_moves = false;
-
     // Main move loop - iterate through staged moves
-    loop {
-        let (m, put_no) = if last_moves {
-            let Some(p) = put_off.pop() else { break };
-            p
-        } else if let Some(m) = movegen.next(game, searcher) {
-            (m, 0)
-        } else {
-            last_moves = true;
-            put_off.reverse();
-            continue;
-        };
-        let move_no = if put_no > 0 { put_no } else { legal_moves + 1 };
-
+    while let Some(m) = movegen.next(game, searcher) {
         // Skip excluded move (for singular extension recursive search)
         if let Some(excl) = excluded_move
             && m.from == excl.from
@@ -5312,7 +5197,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             }
 
             // Futility and SEE margins judge the depth the move would actually be searched at.
-            let lmr_depth = (new_depth as i32 - get_lmr(depth, move_no)).max(0);
+            let lmr_depth = (new_depth as i32 - get_lmr(depth, legal_moves + 1)).max(0);
 
             // A quiet promotion is tactical: quiet futility prices it at the pre-move eval,
             // a full piece short, so only SEE may prune it.
@@ -5415,25 +5300,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             }
         }
 
-        #[cfg(feature = "multithreading")]
-        let split_key = split_depth
-            .filter(|_| legal_moves > 0)
-            .map(|d| split::key(hash, &m, d));
-        #[cfg(feature = "multithreading")]
-        if let Some(v) = split_key.and_then(|k| split::failed_low(k, searcher.thread_id, alpha)) {
-            if put_no == 0 {
-                legal_moves += 1;
-            }
-            if !is_capture && !is_promotion {
-                quiets_searched.push(m);
-            }
-            if v > best_score {
-                best_score = v;
-                best_move = Some(m);
-            }
-            continue;
-        }
-
         // Check legality BEFORE make_move (Pin Detection).
         // True proves the move legal; false only means "unproven", never "illegal".
         let fast_legal = game.is_legal_fast(&m, in_check);
@@ -5480,14 +5346,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             continue;
         }
 
-        #[cfg(feature = "multithreading")]
-        if put_no == 0 && split_key.is_some_and(split::is_busy) {
-            game.undo_move(&m, undo);
-            legal_moves += 1;
-            put_off.push((m, legal_moves));
-            continue;
-        }
-
         // Record quiet moves searched at this node for history maluses
         if !is_capture && !is_promotion {
             quiets_searched.push(m);
@@ -5512,10 +5370,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         searcher.capture_history_stack[ply] = is_capture;
         searcher.captured_type_stack[ply] = captured_type.map_or(u8::MAX, |pt| pt as u8);
 
-        if put_no == 0 {
-            legal_moves += 1;
-        }
-        searcher.move_count_stack[ply] = move_no.min(u16::MAX as usize) as u16;
+        legal_moves += 1;
+        searcher.move_count_stack[ply] = legal_moves.min(u16::MAX as usize) as u16;
 
         // Calculate per-move extension (can be negative for negative extensions).
         let mut extension: i32 = 0;
@@ -5688,11 +5544,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // Late Move Reductions
             let mut reduction: i32 = 0;
             if depth >= lmr_min_depth()
-                && move_no >= lmr_min_moves()
+                && legal_moves >= lmr_min_moves()
                 && !in_check
                 && !is_capture
             {
-                reduction = get_lmr(depth, move_no);
+                reduction = get_lmr(depth, legal_moves);
 
                 // Reduce more when position is not improving
                 if !improving {
@@ -5806,7 +5662,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 && !gives_check
                 && !is_obstocean_breakout
                 && depth <= hlp_max_depth()
-                && move_no >= hlp_min_moves()
+                && legal_moves >= hlp_min_moves()
                 && !is_loss(best_score)
             {
                 let idx = hash_move_dest(&m);
@@ -5868,10 +5724,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             let base_depth = (depth as i32) - 1 + extension;
             let reduction = reduction.max(base_depth - new_depth);
             searcher.reduction_stack[ply] = reduction.max(0);
-            #[cfg(feature = "multithreading")]
-            if let Some(k) = split_key {
-                split::start(k);
-            }
 
             // The first move of the node already took the full window in the
             // `legal_moves == 1` arm above, so every move reaching here is scouted.
@@ -5955,10 +5807,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 }
             }
             score = s;
-            #[cfg(feature = "multithreading")]
-            if let Some(k) = split_key {
-                split::finish(k, searcher.thread_id, s, alpha, searcher.hot.stopped);
-            }
         }
 
         game.undo_move(&m, undo);
