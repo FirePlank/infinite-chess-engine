@@ -1,11 +1,11 @@
 {
-  "name": "653_bugfix_bundle",
-  "old": "8b72258b",
-  "games": 2000,
+  "name": "667_nmp_tt_skip_mate_threat",
+  "old": "f1b0e390",
+  "games": 2500,
   "shards": 40,
   "variants": "site",
   "tc": "10+0.1",
-  "elo0": -10,
-  "elo1": 0,
+  "elo0": 0,
+  "elo1": 5,
   "adjudication": 1000
 }
