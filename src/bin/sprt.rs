@@ -254,7 +254,8 @@ struct ServeEngine {
 impl ServeEngine {
     fn spawn(bin: &str, verbose: bool) -> std::io::Result<ServeEngine> {
         let mut child = Command::new(bin)
-            .env("RAYON_NUM_THREADS", "1")
+            .env("APEIRON_THREADS", "4")
+            .env("RAYON_NUM_THREADS", "4")
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1788,7 +1789,8 @@ fn play_game(
             // Legacy path for baselines built before `serve` existed: one process
             // per move, which also pays a full process spawn against the clock.
             let mut cmd = Command::new(bin);
-            cmd.env("RAYON_NUM_THREADS", "1")
+            cmd.env("APEIRON_THREADS", "4")
+            .env("RAYON_NUM_THREADS", "4")
                 .arg("search")
                 .arg("--icn")
                 .arg(&subprocess_icn)
@@ -3272,7 +3274,7 @@ fn main() {
             resume,
             save_interval,
         }) => {
-            let concurrency = concurrency.unwrap_or_else(|| {
+            let concurrency = concurrency.map(|_| 1).unwrap_or_else(|| {
                 // Physical cores, not logical: each game is single-threaded, so SMT
                 // siblings just contend for execution units and inflate wall-clock
                 // time, risking low-TC timeouts.
