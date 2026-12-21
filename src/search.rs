@@ -1073,6 +1073,8 @@ pub struct Searcher {
 
     // Killer moves (2 per ply)
     pub killers: Vec<[Option<Move>; 2]>,
+    /// Quiescence evasions that failed high, per ply.
+    pub q_killers: Vec<[Option<Move>; 2]>,
 
     // History heuristic [piece_type][to_square_hash]
     pub history: Box<[[[i32; 256]; 32]; 2]>,
@@ -1272,6 +1274,7 @@ impl Searcher {
             follow_pv: vec![false; MAX_PLY + 2],
             pv_table,
             pv_length: [0; MAX_PLY],
+            q_killers: killers.clone(),
             killers,
             history: unsafe {
                 Box::from_raw(Box::into_raw(vec![0i32; 2 * 32 * 256].into_boxed_slice())
@@ -1442,7 +1445,7 @@ impl Searcher {
         self.best_move_root = None;
 
         // Reset killers - they are position-dependent and should be fresh for a new search
-        for k in self.killers.iter_mut() {
+        for k in self.killers.iter_mut().chain(self.q_killers.iter_mut()) {
             k[0] = None;
             k[1] = None;
         }
@@ -1574,7 +1577,7 @@ impl Searcher {
         }
 
         // Reset killers
-        for k in self.killers.iter_mut() {
+        for k in self.killers.iter_mut().chain(self.q_killers.iter_mut()) {
             k[0] = None;
             k[1] = None;
         }
@@ -6450,6 +6453,20 @@ fn quiescence(
     {
         tactical_moves.swap(0, idx);
     }
+    // In check, evasions that refuted this ply before come right after the TT move.
+    if tactical_check {
+        let mut front = usize::from(tt_move.is_some_and(|tt| {
+            tactical_moves.first().is_some_and(|m| m.from == tt.from && m.to == tt.to && m.promotion == tt.promotion)
+        }));
+        for k in searcher.q_killers[ply].into_iter().flatten() {
+            if let Some(idx) = tactical_moves.iter().position(|m| m.from == k.from && m.to == k.to && m.promotion == k.promotion)
+                && idx > front
+            {
+                tactical_moves[front..=idx].rotate_right(1);
+                front += 1;
+            }
+        }
+    }
 
     let mut legal_moves = 0;
     let delta_margin = delta_margin();
@@ -6629,6 +6646,10 @@ fn quiescence(
         }
 
         if alpha >= beta {
+            if tactical_check && searcher.q_killers[ply][0] != Some(*m) {
+                searcher.q_killers[ply][1] = searcher.q_killers[ply][0];
+                searcher.q_killers[ply][0] = Some(*m);
+            }
             break;
         }
     }
@@ -6638,7 +6659,22 @@ fn quiescence(
         let no_pieces = !game.has_pieces(game.turn);
         if checkmate || no_pieces {
             searcher.move_buffers[ply] = Some(tactical_moves);
-            return -MATE_VALUE + ply as i32;
+            let mated = -MATE_VALUE + ply as i32;
+            // Stored, so a mate met again is not proven again by generating every evasion.
+            store_tt_with_shared(
+                searcher,
+                &StoreContext {
+                    hash,
+                    depth: 0,
+                    flag: TTFlag::Exact,
+                    score: mated,
+                    static_eval: unadjusted_static_eval,
+                    is_pv: pv_hit,
+                    best_move: None,
+                    ply,
+                },
+            );
+            return mated;
         }
     }
 
