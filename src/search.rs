@@ -4810,7 +4810,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             played.is_some_and(|m| m.from == p.from && m.to == p.to && m.promotion == p.promotion)
         };
 
-    let mut mate_threat = false;
     // When in check, skip all pruning - we need to search all evasions
     if !in_check {
         // Pre-move pruning techniques
@@ -4857,11 +4856,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
         // Null move pruning: give opponent an extra move, if still >= beta, prune
         // At every non-PV node with non-pawn material (avoid zugzwang)
-        // A deep enough TT upper bound below beta already says the null try would fail.
-        let tt_says_fail_low = tt_data_bound == TTFlag::UpperBound
-            && tt_value.is_some_and(|v| v < beta)
-            && tt_data_depth as usize + 3 >= depth;
-        if !is_pv && allow_null && depth >= nmp_min_depth() && !is_loss(beta) && !tt_says_fail_low {
+        if !is_pv && allow_null && depth >= nmp_min_depth() && !is_loss(beta) {
             // An improving side gets the null try more easily, as in Stockfish.
             let nmp_margin = static_eval - (nmp_depth_mult() * depth as i32)
                 + nmp_base()
@@ -4904,8 +4899,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     return 0;
                 }
 
-                // Passing gets mated: every move here may be the only defence.
-                mate_threat = is_loss(null_score);
                 // An unproven mate from a null search is not returnable as-is,
                 // but the fail-high itself is real: clamp to beta and cut.
                 let null_score = if is_win(null_score) { beta } else { null_score };
@@ -5181,7 +5174,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         if (!is_pv || !searcher.follow_pv[ply])
             && game.has_non_pawn_material(game.turn)
             && !is_loss(best_score)
-            && !mate_threat
         {
             // Late move pruning: skip quiet moves after seeing enough
             let improving_div = if improving { 1 } else { 2 };
@@ -5555,7 +5547,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 && legal_moves >= lmr_min_moves()
                 && !in_check
                 && !is_capture
-                && !mate_threat
             {
                 reduction = get_lmr(depth, legal_moves);
 
