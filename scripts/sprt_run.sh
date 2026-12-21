@@ -16,8 +16,18 @@ if [ "$PATCH" != "-" ] && [ "$(python "$R/scripts/sprt_scope.py" "$PATCH")" = ge
   VARIANTS=Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers
   echo "generic-evaluator patch: variants set to the default preset (no Chess/Obstocean/Pawn_Horde)"
 fi
-# GitHub calls retry for ~20 min, so a network drop cannot abort the watch.
-ghr() { local o; for _ in $(seq 40); do o=$("$@") && { echo "$o"; return 0; }; sleep 30; done; return 1; }
+# A GitHub call, 60 s at most (a dropped connection can hang gh for good), retried for
+# GH_RETRY_S (default 30 min), so a network drop neither aborts nor freezes the watch.
+ghr() {
+  local o end=$(( $(date +%s) + ${GH_RETRY_S:-1800} )) n=0
+  while :; do
+    o=$(timeout -k 10 60 "$@" 2> /dev/null) && { [ $n = 0 ] || echo "$(date +%H:%M:%S) GitHub is back" >&2; echo "$o"; return 0; }
+    n=$((n + 1))
+    (( n == 1 || n % 10 == 0 )) && echo "$(date +%H:%M:%S) GitHub unreachable (try $n), retrying; the run itself goes on" >&2
+    [ "$(date +%s)" -ge "$end" ] && return 1
+    sleep 15
+  done
+}
 REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner)
 # RUN_ID=<id> reattaches to a run already pushed (after a lost watch): no commit, no push.
 if [ -n "${RUN_ID:-}" ]; then
@@ -56,13 +66,14 @@ if [ "$(key HEAD)" = "$(key "$BASE")" ]; then
 fi
 SHA=$(git rev-parse HEAD)
 # A transient network error must not leave the test commit unpushed.
-for try in 1 2 3 4 5; do git push -q origin sprt && break; [ $try = 5 ] && exit 1; sleep 10; done
+for try in 1 2 3 4 5; do timeout -k 10 120 git push -q origin sprt && break; [ $try = 5 ] && exit 1; sleep 10; done
 ID=""
 for _ in $(seq 60); do
-  ID=$(gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
-       -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1)
+  ID=$(timeout -k 10 60 gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
+       -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1) || true
   [ -n "$ID" ] && break; sleep 5
 done
+[ -n "$ID" ] || { echo "ERROR: no run found for $SHA; reattach with RUN_ID=<id>" >&2; exit 1; }
 fi
 echo "run $ID  https://github.com/$REPO/actions/runs/$ID"
 # Shards post pair counts as commit statuses every 3 min. Poll the run every 10 s and the
@@ -70,16 +81,18 @@ echo "run $ID  https://github.com/$REPO/actions/runs/$ID"
 # whose count stops changing for STALL_S is stuck, so the run is cancelled.
 STALL_S=1200
 declare -A LAST_SEEN LAST_CHANGE
-run_status() { ghr gh api "repos/$REPO/actions/runs/$ID" -q .status; }
+run_status() { GH_RETRY_S=120 ghr gh api "repos/$REPO/actions/runs/$ID" -q .status || echo unknown; }
 cancel_and_wait() {
-  ghr gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" > /dev/null
-  until [ "$(run_status)" = completed ]; do sleep 5; done
+  # Sent once: GitHub refuses to cancel a finished run, and a retry would repeat the refusal.
+  local end=$(( $(date +%s) + 300 ))
+  timeout -k 10 60 gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" > /dev/null 2>&1 || true
+  until [ "$(run_status)" = completed ] || [ "$(date +%s)" -ge "$end" ]; do sleep 5; done
 }
 tick=0
 while :; do
   [ "$(run_status)" = completed ] && break
   if (( tick % 6 == 0 )); then
-    LINES=$(gh api "repos/$REPO/commits/$SHA/status?per_page=100"       -q '[.statuses[] | select(.context | startswith("sprt/shard-"))] | group_by(.context)
+    LINES=$(timeout -k 10 60 gh api "repos/$REPO/commits/$SHA/status?per_page=100"       -q '[.statuses[] | select(.context | startswith("sprt/shard-"))] | group_by(.context)
           | map(max_by(.updated_at)) | .[] | "\(.context)|\(.state)|\(.description)"' 2> /dev/null || true)
     SUM=$(awk -F'|' 'NF == 3 { split($3, c, ","); for (i = 1; i <= 5; i++) s[i] += c[i] }
           END { printf "%d,%d,%d,%d,%d", s[1], s[2], s[3], s[4], s[5] }' <<< "$LINES")
@@ -106,10 +119,13 @@ done
 # A folder per watcher process: a second watcher on the same run (a lost session's, say)
 # would otherwise extract into the same files ("The file exists") and wipe them.
 T="$R/games/sprt/.remote_${NAME}_$$"; rm -rf "$T"
+tries=0
 # Parallel fetch (~8 s for 40 shards against ~23 s for gh run download, which stays the fallback).
 # Both are time-boxed: gh run download can hang without a terminal and never return.
 until timeout 300 python "$R/scripts/fetch_shards.py" "$REPO" "$ID" "$T" || { rm -rf "$T"; timeout 300 gh run download "$ID" -p "shard-*" -D "$T"; }; do
-  echo "shard download failed; retrying in 30s" >&2; rm -rf "$T"; sleep 30
+  rm -rf "$T"; tries=$((tries + 1))
+  [ $tries -lt 60 ] || { echo "ERROR: no shard results for run $ID after $tries tries; reattach with RUN_ID=$ID" >&2; exit 2; }
+  echo "shard download failed; retrying in 30s" >&2; sleep 30
 done
 python "$R/scripts/sprt_merge.py" --label "$NAME" --old "$BASE" --elo0 "$E0" --elo1 "$E1"   --out "$R/games/sprt/games_${NAME}_remote.json" "$T"/shard-*/shard_*.json   | tee "$R/games/sprt/summary_${NAME}_remote.txt"
 rm -rf "$T"
