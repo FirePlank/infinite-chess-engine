@@ -2521,16 +2521,14 @@ fn search_with_searcher(
                     break;
                 }
 
-                // The fail-soft result predicts the true score better than the previous
-                // iteration did, so the widened bound is set from it and the opposite bound
-                // closes in (Stockfish).
                 if result <= alpha {
+                    // Failed low - widen alpha
                     window_size *= aspiration_fail_mult();
-                    beta = (alpha + beta) / 2;
-                    alpha = result.saturating_sub(window_size).max(-INFINITY);
+                    alpha = searcher.prev_score - window_size;
                 } else if result >= beta {
+                    // Failed high - widen beta
                     window_size *= aspiration_fail_mult();
-                    beta = result.saturating_add(window_size).min(INFINITY);
+                    beta = searcher.prev_score + window_size;
                 } else {
                     // Score within window
                     break;
@@ -5377,9 +5375,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
         // Calculate per-move extension (can be negative for negative extensions).
         let mut extension: i32 = 0;
-        // The singular depth++ raises the node (siblings, TT store, history) but not
-        // the TT move's own child, whose extension already counts it (Stockfish).
-        let mut se_bump: i32 = 0;
 
         let is_tt_move = tt_move
             .filter(|tt_m| m.from == tt_m.from && m.to == tt_m.to && m.promotion == tt_m.promotion)
@@ -5463,8 +5458,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     extension = 3;
                 }
 
+                // Depth++ after detecting singularity
                 depth += 1;
-                se_bump = 1;
             } else if se_value >= beta && !is_decisive(se_value) {
                 // Multi-cut: alternatives also beat beta, prune the whole subtree
                 let penalty = (-400 - 100 * depth as i32).max(-4000);
@@ -5509,22 +5504,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }
 
         // The child reads this for evaluation smoothing. Set for every move, not only
-        // on a beta cutoff, or it reflects a prior sibling's subtree instead. Stockfish's
-        // statScore mix (2 x main + the last two plies' continuation), quartered to keep
-        // the scale main history alone had.
-        searcher.stat_score_stack[ply] = {
-            let main =
-                searcher.history[hist_color(m.piece.color())][p_type as usize][hash_move_dest(&m)];
-            let (cf, ct) = (hash_coord_16(m.from.x, m.from.y), hash_coord_16(m.to.x, m.to.y));
-            let side = 3 * hist_color(m.piece.color());
-            let mut cont = 0;
-            for &(ci, pc, pi, pp, pt_h) in movegen.cont_history_indices.iter() {
-                if ci < 2 {
-                    cont += searcher.cont_history[ci + side][pc][pi][pp][pt_h][cf][ct] as i32;
-                }
-            }
-            (2 * main + cont) / 4
-        };
+        // on a beta cutoff, or it reflects a prior sibling's subtree instead.
+        searcher.stat_score_stack[ply] =
+            searcher.history[hist_color(m.piece.color())][p_type as usize][hash_move_dest(&m)];
 
         let score;
         if legal_moves == 1 {
@@ -5542,7 +5524,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // depth-0 child dropping straight to qsearch never clears the slot, so
             // clear it here or it stays stale from an earlier node at this ply.
             searcher.reduction_stack[ply] = 0;
-            let mut new_depth = ((depth as i32) - 1 - se_bump + extension).max(0) as usize;
+            let mut new_depth = ((depth as i32) - 1 + extension).max(0) as usize;
             if is_pv && pv_tt_move_deep {
                 new_depth = new_depth.max(1);
             }
@@ -5670,7 +5652,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             }
 
             // Base child depth after LMR (with singular extension if applicable)
-            let mut new_depth = (depth as i32) - 1 - se_bump + extension - reduction;
+            let mut new_depth = (depth as i32) - 1 + extension - reduction;
 
             // History Leaf Pruning
             if !in_check
@@ -5739,7 +5721,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
             // Store reduction for hindsight depth adjustment in child nodes; history
             // leaf pruning's extra ply counts as reduction too.
-            let base_depth = (depth as i32) - 1 - se_bump + extension;
+            let base_depth = (depth as i32) - 1 + extension;
             let reduction = reduction.max(base_depth - new_depth);
             searcher.reduction_stack[ply] = reduction.max(0);
 
