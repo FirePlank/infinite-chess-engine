@@ -314,6 +314,7 @@ pub const CORRHIST_MASK: u64 = (CORRHIST_SIZE - 1) as u64;
 // Last move correction uses smaller table indexed by move from-to hash
 pub const LASTMOVE_CORRHIST_SIZE: usize = 4096; // 4K entries
 pub const LASTMOVE_CORRHIST_MASK: usize = LASTMOVE_CORRHIST_SIZE - 1;
+pub const MOVEPAIR_CORRHIST_SIZE: usize = 16384;
 pub const CORRHIST_GRAIN: i32 = 256; // Scaling factor for correction values
 pub const CORRHIST_LIMIT: i32 = 1024 * 32; // Max absolute correction value
 pub const CORRHIST_WEIGHT_SCALE: i32 = 256; // Weight scaling for updates
@@ -1180,6 +1181,8 @@ pub struct Searcher {
 
     pub material_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
     pub lastmove_corrhist: Box<[[i32; LASTMOVE_CORRHIST_SIZE]; 2]>,
+    /// Keyed by the last two moves together (the low bits of a corr_move_idx are the last one's).
+    pub movepair_corrhist: Box<[[i32; MOVEPAIR_CORRHIST_SIZE]; 2]>,
 
     // Stacks to track node state for history updates
     pub in_check_history: Vec<bool>,
@@ -1340,6 +1343,7 @@ impl Searcher {
                 )
             },
             lastmove_corrhist: Box::new([[0; LASTMOVE_CORRHIST_SIZE]; 2]),
+            movepair_corrhist: Box::new([[0; MOVEPAIR_CORRHIST_SIZE]; 2]),
             tt_move_history: 0,
             reduction_stack: vec![0; MAX_PLY],
             move_count_stack: vec![0; MAX_PLY],
@@ -1552,6 +1556,9 @@ impl Searcher {
             row.fill(0);
         }
         for row in self.lastmove_corrhist.iter_mut() {
+            row.fill(0);
+        }
+        for row in self.movepair_corrhist.iter_mut() {
             row.fill(0);
         }
 
@@ -1877,6 +1884,24 @@ impl Searcher {
         (h & CORRHIST_MASK) as usize
     }
 
+    /// The last move's correction index, with the last two moves' pair index above bit 32.
+    #[inline]
+    pub fn corr_move_idx(&self, ply: usize) -> usize {
+        let idx = |p: usize| {
+            let (from_hash, to_hash) = self.prev_move_stack[p];
+            (from_hash << 4) ^ to_hash
+        };
+        match ply {
+            0 => 0,
+            1 => idx(0),
+            _ => {
+                let last = idx(ply - 1);
+                let pair = (last.wrapping_mul(0x9E37_79B1) ^ idx(ply - 2)) % MOVEPAIR_CORRHIST_SIZE;
+                last | (pair << 32)
+            }
+        }
+    }
+
     #[inline]
     pub fn adjusted_eval(&self, game: &GameState, raw_eval: i32, prev_move_idx: usize) -> i32 {
         // PlayerColor is Neutral=0/White=1/Black=2. Map White->0, Black->1 so the
@@ -1901,6 +1926,7 @@ impl Searcher {
 
             let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
             let lastmove_corr = self.lastmove_corrhist[color_idx][lastmove_idx];
+            let pair_corr = self.movepair_corrhist[color_idx][prev_move_idx >> 32];
 
             // The opponent's non-pawn structure is separate information, and its
             // slot already holds corrections learned with that side to move, so it
@@ -1917,7 +1943,8 @@ impl Searcher {
                 + opp_corr * 8
                 + minor_corr * 23
                 + mat_corr * 17
-                + lastmove_corr * 18)
+                + lastmove_corr * 18
+                + pair_corr * 12)
                 / (CORRHIST_GRAIN * 77)
         };
 
@@ -1989,6 +2016,12 @@ impl Searcher {
             + scaled_diff as i64 * lm_weight as i64)
             / CORRHIST_WEIGHT_SCALE as i64) as i32;
         *lm_entry = (*lm_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
+
+        let pair_entry = &mut self.movepair_corrhist[color_idx][prev_move_idx >> 32];
+        *pair_entry = ((*pair_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
+            + scaled_diff as i64 * lm_weight as i64)
+            / CORRHIST_WEIGHT_SCALE as i64) as i32;
+        *pair_entry = (*pair_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
     }
 
     /// Format a score (cp or mate) as a string
@@ -4417,12 +4450,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
     // Safety check
     if ply >= MAX_PLY - 1 {
-        let prev_move_idx = if ply > 0 {
-            let (from_hash, to_hash) = searcher.prev_move_stack[ply - 1];
-            (from_hash << 4) ^ to_hash
-        } else {
-            0
-        };
+        let prev_move_idx = searcher.corr_move_idx(ply);
         return searcher.adjusted_eval(game, evaluate(game), prev_move_idx);
     }
 
@@ -4575,12 +4603,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     }
 
     // Static evaluation for pruning decisions
-    let prev_move_idx = if ply > 0 {
-        let (from_hash, to_hash) = searcher.prev_move_stack[ply - 1];
-        (from_hash << 4) ^ to_hash
-    } else {
-        0
-    };
+    let prev_move_idx = searcher.corr_move_idx(ply);
 
     let (mut static_eval, raw_eval) = if in_check {
         // When in check, use previous ply's evaluation
@@ -6271,12 +6294,7 @@ fn quiescence(
         best_value = -INFINITY;
     } else {
         // Calculate previous move index for correction history
-        let prev_move_idx = if ply > 0 {
-            let (from_hash, to_hash) = searcher.prev_move_stack[ply - 1];
-            (from_hash << 4) ^ to_hash
-        } else {
-            0
-        };
+        let prev_move_idx = searcher.corr_move_idx(ply);
 
         if tt_hit {
             unadjusted_static_eval = tt_data_static_eval;
@@ -6675,12 +6693,7 @@ fn quiescence(
     // it's unidentifiable tactical noise (measured mean |diff| 127cp vs 33cp).
     let widened_qsearch = game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean;
     if !tactical_check && widened_qsearch {
-        let prev_move_idx = if ply > 0 {
-            let (from_hash, to_hash) = searcher.prev_move_stack[ply - 1];
-            (from_hash << 4) ^ to_hash
-        } else {
-            0
-        };
+        let prev_move_idx = searcher.corr_move_idx(ply);
 
         searcher.update_correction_history(
             game,
