@@ -197,6 +197,24 @@ unsafe fn rows_avx2<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u
     }
 }
 
+/// Accumulator lanes clamped to 0..=QA, as bytes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn crelu_bytes_avx2(acc: &[i16; ACC], out: &mut [u8]) {
+    use std::arch::x86_64::*;
+    assert!(out.len() == ACC && ACC.is_multiple_of(32));
+    unsafe {
+        let max = _mm256_set1_epi8(QA as i8);
+        for i in (0..ACC).step_by(32) {
+            let lo = _mm256_loadu_si256(acc.as_ptr().add(i) as *const __m256i);
+            let hi = _mm256_loadu_si256(acc.as_ptr().add(i + 16) as *const __m256i);
+            // packus works per 128-bit lane; the permute restores the order.
+            let v = _mm256_permute4x64_epi64(_mm256_packus_epi16(lo, hi), 0b11_01_10_00);
+            _mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, _mm256_min_epu8(v, max));
+        }
+    }
+}
+
 /// Features gathered before each batch of row additions.
 const CHUNK: usize = 64;
 /// Plies a cached ancestor may lie back before the accumulators are rebuilt instead.
@@ -229,6 +247,9 @@ pub struct Nnue {
     ft_w: Box<[i16]>,
     ft_b: [i16; ACC],
     head: EvalNetWeights,
+    /// The head's first layer again, split for the byte kernel.
+    #[cfg(target_arch = "x86_64")]
+    head_l1: super::inference::SplitLayer,
 }
 
 /// Schema of the head's inputs: the Stage-A layout, then the two accumulators.
@@ -266,6 +287,8 @@ impl Nnue {
         Ok(Nnue {
             ft_w: ft_w.into_boxed_slice(),
             ft_b,
+            #[cfg(target_arch = "x86_64")]
+            head_l1: super::inference::SplitLayer::new(&head, DENSE),
             head,
         })
     }
@@ -409,6 +432,15 @@ impl Nnue {
         x[..DENSE].copy_from_slice(&dense[..DENSE]);
         // Side to move's view first.
         let us = usize::from(game.turn != PlayerColor::White);
+        #[cfg(target_arch = "x86_64")]
+        if super::inference::has_avx2() {
+            let mut bytes = [0u8; 2 * ACC];
+            unsafe {
+                crelu_bytes_avx2(&acc[us], &mut bytes[..ACC]);
+                crelu_bytes_avx2(&acc[1 - us], &mut bytes[ACC..]);
+            }
+            return Some(super::inference::forward_split(&self.head, &self.head_l1, &x, &bytes));
+        }
         for (o, &a) in x[DENSE..DENSE + ACC].iter_mut().zip(&acc[us]) {
             *o = a.clamp(0, QA);
         }
@@ -477,10 +509,13 @@ mod tests {
         blob.extend_from_slice(&schema_hash().to_le_bytes());
         blob.extend_from_slice(&1.0f32.to_le_bytes());
         blob.resize(blob.len() + 16 * HEAD_IN + 16 * 4 + 16 * 16 + 16 * 4 + 16 + 4, 0);
+        let head = EvalNetWeights::from_bytes(&blob, HEAD_IN, schema_hash()).unwrap();
         Nnue {
             ft_w: ft_w.into_boxed_slice(),
             ft_b: [3; ACC],
-            head: EvalNetWeights::from_bytes(&blob, HEAD_IN, schema_hash()).unwrap(),
+            #[cfg(target_arch = "x86_64")]
+            head_l1: super::super::inference::SplitLayer::new(&head, DENSE),
+            head,
         }
     }
 
@@ -531,6 +566,35 @@ mod tests {
             }
         }
         assert!(checked > 2000);
+    }
+
+    /// The byte kernel of the head must agree with the generic layer, extremes included.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn split_head_matches_generic_head() {
+        use super::super::inference::{forward, forward_split, has_avx2};
+        let Some(n) = NNUE.as_ref().filter(|_| has_avx2()) else {
+            return;
+        };
+        let mut seed = 1u32;
+        let mut next = |m: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % m
+        };
+        for round in 0..200 {
+            let mut x = [0i16; pad32(HEAD_IN)];
+            for v in &mut x[..DENSE] {
+                *v = next(4095) as i16 - 2047;
+            }
+            let bytes: Vec<u8> = (0..2 * ACC)
+                .map(|_| if round == 0 { QA as u8 } else { next(QA as u32 + 1) as u8 })
+                .collect();
+            let split = forward_split(&n.head, &n.head_l1, &x, &bytes);
+            for (o, &b) in x[DENSE..].iter_mut().zip(&bytes) {
+                *o = b as i16;
+            }
+            assert_eq!(split, forward(&n.head, &x[..HEAD_IN]), "round {round}");
+        }
     }
 }
 

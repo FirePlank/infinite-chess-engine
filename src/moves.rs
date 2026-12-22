@@ -694,39 +694,42 @@ impl SpatialLine {
         (self.coords.as_slice(), self.pieces.as_slice())
     }
 
-    /// Shifts in place rather than through `SmallVec::insert`, whose memmove call
-    /// costs more than moving the handful of entries a line holds.
+    /// Finds the slot and shifts in one backward pass: a line holds a handful of entries,
+    /// where a search and then a shift costs two mispredicted loops.
     #[inline]
     pub fn insert(&mut self, coord: i64, val: u8) {
-        match self.coords.as_slice().binary_search(&coord) {
-            Ok(pos) => self.pieces.as_mut_slice()[pos] = val,
-            Err(pos) => {
-                self.coords.push(coord);
-                self.pieces.push(val);
-                let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
-                let mut i = c.len() - 1;
-                while i > pos {
-                    c[i] = c[i - 1];
-                    p[i] = p[i - 1];
-                    i -= 1;
-                }
-                c[pos] = coord;
-                p[pos] = val;
-            }
+        self.coords.push(coord);
+        self.pieces.push(val);
+        let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
+        let mut i = c.len() - 1;
+        while i > 0 && c[i - 1] > coord {
+            c[i] = c[i - 1];
+            p[i] = p[i - 1];
+            i -= 1;
+        }
+        c[i] = coord;
+        p[i] = val;
+        if i > 0 && c[i - 1] == coord {
+            // Already present: overwrite its piece and drop the duplicate slot.
+            p[i - 1] = val;
+            self.coords.remove(i);
+            self.pieces.remove(i);
         }
     }
 
+    /// Removes the entry at `coord` and returns its piece.
     #[inline]
-    pub fn remove(&mut self, coord: i64) {
-        if let Ok(pos) = self.coords.as_slice().binary_search(&coord) {
-            let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
-            for i in pos..c.len() - 1 {
-                c[i] = c[i + 1];
-                p[i] = p[i + 1];
-            }
-            self.coords.pop();
-            self.pieces.pop();
+    pub fn remove(&mut self, coord: i64) -> Option<u8> {
+        let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
+        let pos = c.iter().rposition(|&x| x == coord)?;
+        let val = p[pos];
+        for i in pos + 1..c.len() {
+            c[i - 1] = c[i];
+            p[i - 1] = p[i];
         }
+        self.coords.pop();
+        self.pieces.pop();
+        Some(val)
     }
 
     #[inline]
@@ -913,19 +916,19 @@ impl LineMap {
         }
     }
 
-    /// Drops the line. A dense slot keeps its allocation for the next occupant.
+    /// Removes the entry at `coord` of line `key` and returns its piece. An emptied dense
+    /// slot keeps its allocation for the next occupant.
     #[inline]
-    pub fn remove(&mut self, key: &i64) {
-        match self.slot(*key) {
-            Some(i) => {
-                let line = &mut self.dense[i];
-                line.coords.clear();
-                line.pieces.clear();
-            }
-            None => {
-                self.sparse.remove(key);
-            }
+    pub fn remove_at(&mut self, key: i64, coord: i64) -> Option<u8> {
+        if let Some(i) = self.slot(key) {
+            return unsafe { self.dense.get_unchecked_mut(i) }.remove(coord);
         }
+        let line = self.sparse.get_mut(&key)?;
+        let val = line.remove(coord);
+        if line.is_empty() {
+            self.sparse.remove(&key);
+        }
+        val
     }
 
     pub fn contains_key(&self, key: &i64) -> bool {
@@ -1174,43 +1177,23 @@ impl SpatialIndices {
 
     /// Incrementally remove a piece at (x, y) from the indices.
     pub fn remove(&mut self, x: i64, y: i64) {
-        for list in self
-            .knightrider_squares
-            .iter_mut()
-            .chain(self.rose_squares.iter_mut())
-        {
-            if let Some(i) = list.iter().position(|&sq| sq == (x, y)) {
-                list.swap_remove(i);
-            }
-        }
-        if let Some(v) = self.rows.get_mut(&y) {
-            v.remove(x);
-            if v.is_empty() {
-                self.rows.remove(&y);
-            }
-        }
-        if let Some(v) = self.cols.get_mut(&x) {
-            v.remove(y);
-            if v.is_empty() {
-                self.cols.remove(&x);
-            }
-        }
+        let Some(packed) = self.rows.remove_at(y, x) else {
+            return;
+        };
+        self.cols.remove_at(x, y);
+        self.diag1.remove_at(x - y, x);
+        self.diag2.remove_at(x + y, x);
 
-        let d1 = x - y;
-        if let Some(v) = self.diag1.get_mut(&d1) {
-            v.remove(x);
-            if v.is_empty() {
-                self.diag1.remove(&d1);
-            }
+        let piece = Piece::from_packed(packed);
+        let c = usize::from(piece.color() != PlayerColor::White);
+        let list = match piece.piece_type() {
+            PieceType::Knightrider => &mut self.knightrider_squares[c],
+            PieceType::Rose => &mut self.rose_squares[c],
+            _ => return,
+        };
+        if let Some(i) = list.iter().position(|&sq| sq == (x, y)) {
+            list.swap_remove(i);
         }
-        let d2 = x + y;
-        if let Some(v) = self.diag2.get_mut(&d2) {
-            v.remove(x);
-            if v.is_empty() {
-                self.diag2.remove(&d2);
-            }
-        }
-
         // The slider cache is deliberately not invalidated here; callers that need an
         // exact move list bypass it instead. Clearing per edit measured much worse.
     }
