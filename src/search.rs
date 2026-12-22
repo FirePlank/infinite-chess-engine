@@ -4695,14 +4695,27 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }
     }
 
+    // Plies internal iterative reductions will take off this node, which has no TT move to
+    // search first. An all-node is expected to fail low anyway, so it takes the deeper cut.
+    let iir = if in_check || tt_move.is_some() || depth < iir_min_depth() {
+        0
+    } else if all_node && depth >= 4 {
+        3
+    } else {
+        2
+    };
+
     // TT Cutoff
     if !is_pv
         && excluded_move.is_none()
         && tt_hit_node
         && let Some(tt_s) = tt_value
     {
-        // Check TT depth vs adjusted depth
-        let depth_threshold = if tt_s <= beta {
+        // Check TT depth vs adjusted depth. A fail-low needs only the depth this node
+        // would be searched to, which is also the depth such an entry was stored with.
+        let depth_threshold = if tt_s < beta && iir > 0 {
+            depth - iir - 1
+        } else if tt_s <= beta {
             depth.saturating_sub(1)
         } else {
             depth
@@ -4934,11 +4947,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         // Update improving flag based on static eval vs beta
         improving = improving || static_eval >= beta;
 
-        // Internal iterative reductions (IIR): without a TT move, reduce depth to find one faster.
-        // An all-node is expected to fail low anyway, so it takes the deeper cut.
-        if depth >= iir_min_depth() && tt_move.is_none() {
-            depth -= if all_node && depth >= 4 { 3 } else { 2 };
-        }
+        depth -= iir;
     }
 
     // ProbCut
