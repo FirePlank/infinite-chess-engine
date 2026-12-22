@@ -8,7 +8,7 @@ set -euo pipefail
 NAME=$1 GAMES=$2 NODES=${3:-100000} VARIANTS=${4:-site} SEED=${5:-1} SHARDS=${6:-40}
 PATCH=${7:--}
 R=$(git rev-parse --show-toplevel); W="$R/../ice-gen-branch"
-ghr() { local o; for _ in $(seq 40); do o=$("$@") && { echo "$o"; return 0; }; sleep 30; done; return 1; }
+ghr() { local o; for _ in $(seq 40); do o=$(timeout -k 10 60 "$@") && { echo "$o"; return 0; }; sleep 30; done; return 1; }
 REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner)
 BASE=$(git -C "$R" rev-parse HEAD)
 if [ -n "${RUN_ID:-}" ]; then
@@ -25,7 +25,7 @@ else
   git push -q -f origin gen
   ID=""
   for _ in $(seq 60); do
-    ID=$(gh run list --branch gen --limit 10 --json databaseId,headSha,workflowName \
+    ID=$(timeout -k 10 60 gh run list --branch gen --limit 10 --json databaseId,headSha,workflowName \
          -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"Gen remote\") | .databaseId" | head -1)
     [ -n "$ID" ] && break; sleep 5
   done
@@ -34,7 +34,7 @@ echo "run $ID  https://github.com/$REPO/actions/runs/$ID"
 until [ "$(ghr gh run view "$ID" --json status -q .status)" = completed ]; do sleep 120; done
 # A folder per watcher process, as in sprt_run.sh.
 T="$R/evalnet/gen/.remote_${NAME}_$$"; rm -rf "$T"
-until gh run download "$ID" -p "shard-*" -D "$T"; do
+until timeout -k 10 600 gh run download "$ID" -p "shard-*" -D "$T"; do
   echo "shard download failed; retrying in 60s" >&2; rm -rf "$T"; sleep 60
 done
 cat "$T"/shard-*/shard_*.jsonl > "$R/evalnet/gen/$NAME.jsonl"
