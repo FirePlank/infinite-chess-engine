@@ -31,7 +31,7 @@ exact span must cover every distance search reads, so widen it if that grows.
   branchless; don't optimize the wrong thing.
 - Commit messages for engine changes: subject line, 1-3 line body, then the
   SPRT harness's `Final Summary` block pasted verbatim (not hand-condensed —
-  `auto-release.yml` parses per-variant `[Name]: ..., Elo: X` lines by regex).
+  `scripts/elo_release.py` parses per-variant `[Name]: ..., Elo: X` lines by regex).
   No AI attribution.
 - Verification: be lean, not exhaustive. One full pass (`cargo test --release
   --lib -- --test-threads=1`, clippy, and the node oracle if the change
