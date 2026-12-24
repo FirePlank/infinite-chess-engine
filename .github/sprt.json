@@ -1,11 +1,11 @@
 {
-  "name": "676_nnue_leaf2",
-  "old": "30fa9477e992b947ee700ef15435f7ad292fdca2",
+  "name": "677_nnue_long1",
+  "old": "c8c0b544e59a547c907a5122b1146a2cec49477c",
   "games": 6000,
   "shards": 38,
-  "variants": "site",
+  "variants": "base_only",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
-  "adjudication": 0
+  "adjudication": 1000
 }
