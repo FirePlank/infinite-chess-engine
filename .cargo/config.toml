@@ -22,3 +22,7 @@ rustflags = [
     "-C", "link-arg=--export=__tls_align",
     "-C", "link-arg=--export=__tls_base",
 ]
+
+# Some tests share global board-bounds state: in parallel they fail or never finish.
+[env]
+RUST_TEST_THREADS = "1"

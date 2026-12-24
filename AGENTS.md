@@ -11,8 +11,9 @@ exact span must cover every distance search reads, so widen it if that grows.
 - Build the engine: `cargo build --release`
 - Build the SPRT test binary (feature-gated, easy to forget):
   `cargo build --release --features sprt --bin sprt`
-- Test: `cargo test --release --lib -- --test-threads=1` (some tests share
-  global board-bounds state and are flaky under parallel threads)
+- Test: `cargo test --lib -- --test-threads=1` (some tests share
+  global board-bounds state and fail or hang under parallel threads; without
+  `--release` it uses the fast-building test profile)
 - Lint (must be clean before committing): `cargo clippy --release --all-targets --all-features`
 - Any search/eval/movegen behavior change: invoke the `sprt-testing` skill
   BEFORE testing anything — it has the exact binary/variant/bounds/decision
@@ -33,7 +34,7 @@ exact span must cover every distance search reads, so widen it if that grows.
   SPRT harness's `Final Summary` block pasted verbatim (not hand-condensed —
   `scripts/elo_release.py` parses per-variant `[Name]: ..., Elo: X` lines by regex).
   No AI attribution.
-- Verification: be lean, not exhaustive. One full pass (`cargo test --release
+- Verification: be lean, not exhaustive. One full pass (`cargo test
   --lib -- --test-threads=1`, clippy, and the node oracle if the change
   touches eval/search/movegen) right before commit/SPRT is enough — don't
   re-run it after every micro-edit. Don't manually confirm two binaries
