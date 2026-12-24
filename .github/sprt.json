@@ -1,8 +1,8 @@
 {
-  "name": "678_residual_fresh",
-  "old": "153c8022",
+  "name": "679_nnue_blendft",
+  "old": "fe03daa5",
   "games": 6000,
-  "shards": 18,
+  "shards": 38,
   "variants": "base_only",
   "tc": "10+0.1",
   "elo0": 0,
