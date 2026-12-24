@@ -72,6 +72,38 @@ fn dot_i16_chunks(w: &[i16], x: &[i16]) -> i32 {
     sum
 }
 
+/// Horizontal sums of eight row accumulators, plus biases, shifted and clamped to
+/// 0..=127, written as eight i16 activations.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn activate8(
+    acc: &[std::arch::x86_64::__m256i; 8],
+    b: *const i32,
+    shift: u32,
+    out: *mut i16,
+) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let s01 = _mm256_hadd_epi32(acc[0], acc[1]);
+        let s23 = _mm256_hadd_epi32(acc[2], acc[3]);
+        let s45 = _mm256_hadd_epi32(acc[4], acc[5]);
+        let s67 = _mm256_hadd_epi32(acc[6], acc[7]);
+        let t0 = _mm256_hadd_epi32(s01, s23);
+        let t1 = _mm256_hadd_epi32(s45, s67);
+        let sums = _mm256_add_epi32(
+            _mm256_permute2x128_si256(t0, t1, 0x20),
+            _mm256_permute2x128_si256(t0, t1, 0x31),
+        );
+        let v = _mm256_add_epi32(sums, _mm256_loadu_si256(b as *const __m256i));
+        let v = _mm256_sra_epi32(v, _mm_cvtsi32_si128(shift as i32));
+        let v = _mm256_max_epi32(v, _mm256_setzero_si256());
+        let v = _mm256_min_epi32(v, _mm256_set1_epi32(127));
+        let v = _mm_packs_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+        _mm_storeu_si128(out as *mut __m128i, v);
+    }
+}
+
 /// Eight rows per pass: one input load feeds eight madds, and a hadd tree turns
 /// the eight accumulators into one vector of row sums instead of reducing each row.
 #[cfg(target_arch = "x86_64")]
@@ -88,8 +120,6 @@ unsafe fn dense_layer_avx2(
     debug_assert!(out.len().is_multiple_of(8) && stride.is_multiple_of(16));
     debug_assert!(w.len() >= out.len() * stride && x.len() >= stride && b.len() >= out.len());
     unsafe {
-        let count = _mm_cvtsi32_si128(shift as i32);
-        let (zero, max) = (_mm256_setzero_si256(), _mm256_set1_epi32(127));
         for g in (0..out.len()).step_by(8) {
             let rows = w.as_ptr().add(g * stride);
             let mut acc = [_mm256_setzero_si256(); 8];
@@ -100,26 +130,7 @@ unsafe fn dense_layer_avx2(
                     *a = _mm256_add_epi32(*a, _mm256_madd_epi16(wv, xv));
                 }
             }
-            let s01 = _mm256_hadd_epi32(acc[0], acc[1]);
-            let s23 = _mm256_hadd_epi32(acc[2], acc[3]);
-            let s45 = _mm256_hadd_epi32(acc[4], acc[5]);
-            let s67 = _mm256_hadd_epi32(acc[6], acc[7]);
-            let t0 = _mm256_hadd_epi32(s01, s23);
-            let t1 = _mm256_hadd_epi32(s45, s67);
-            let sums = _mm256_add_epi32(
-                _mm256_permute2x128_si256(t0, t1, 0x20),
-                _mm256_permute2x128_si256(t0, t1, 0x31),
-            );
-            let v = _mm256_add_epi32(
-                sums,
-                _mm256_loadu_si256(b.as_ptr().add(g) as *const __m256i),
-            );
-            let v = _mm256_min_epi32(_mm256_max_epi32(_mm256_sra_epi32(v, count), zero), max);
-            let mut lanes = [0i32; 8];
-            _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, v);
-            for (o, &l) in out[g..g + 8].iter_mut().zip(&lanes) {
-                *o = l as i16;
-            }
+            activate8(&acc, b.as_ptr().add(g), shift, out.as_mut_ptr().add(g));
         }
     }
 }
@@ -150,11 +161,9 @@ unsafe fn dense_layer_u8_avx2(
             _mm256_storeu_si256(xb.as_mut_ptr().add(i) as *mut __m256i, packed);
         }
         let x = &xb[..stride];
-        let count = _mm_cvtsi32_si128(shift as i32);
         // Opaque to LLVM, which otherwise rewrites madd-by-ones as sign extends and
         // shuffles, eight instructions for one.
         let ones = std::hint::black_box(_mm256_set1_epi16(1));
-        let (zero, max) = (_mm256_setzero_si256(), _mm256_set1_epi32(127));
         for g in (0..out.len()).step_by(8) {
             let rows = w.as_ptr().add(g * stride);
             let mut acc = [_mm256_setzero_si256(); 8];
@@ -166,26 +175,7 @@ unsafe fn dense_layer_u8_avx2(
                     *a = _mm256_add_epi32(*a, _mm256_madd_epi16(pairs, ones));
                 }
             }
-            let s01 = _mm256_hadd_epi32(acc[0], acc[1]);
-            let s23 = _mm256_hadd_epi32(acc[2], acc[3]);
-            let s45 = _mm256_hadd_epi32(acc[4], acc[5]);
-            let s67 = _mm256_hadd_epi32(acc[6], acc[7]);
-            let t0 = _mm256_hadd_epi32(s01, s23);
-            let t1 = _mm256_hadd_epi32(s45, s67);
-            let sums = _mm256_add_epi32(
-                _mm256_permute2x128_si256(t0, t1, 0x20),
-                _mm256_permute2x128_si256(t0, t1, 0x31),
-            );
-            let v = _mm256_add_epi32(
-                sums,
-                _mm256_loadu_si256(b.as_ptr().add(g) as *const __m256i),
-            );
-            let v = _mm256_min_epi32(_mm256_max_epi32(_mm256_sra_epi32(v, count), zero), max);
-            let mut lanes = [0i32; 8];
-            _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, v);
-            for (o, &l) in out[g..g + 8].iter_mut().zip(&lanes) {
-                *o = l as i16;
-            }
+            activate8(&acc, b.as_ptr().add(g), shift, out.as_mut_ptr().add(g));
         }
     }
 }
@@ -341,6 +331,90 @@ pub fn kernel_selftest() -> bool {
     true
 }
 
+/// Layer 1 of the NNUE head as `n_dense` i16 inputs then `n_acc` byte inputs: the
+/// accumulator activations are 0..=QA (64) and take 32 products per instruction.
+#[cfg(target_arch = "x86_64")]
+pub struct SplitLayer {
+    n_dense: usize,
+    n_acc: usize,
+    w_dense: super::weights::AlignedI16,
+    w_acc: Box<[i8]>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl SplitLayer {
+    /// Splits `net`'s first layer after its first `n_in` inputs.
+    pub fn new(net: &EvalNetWeights, n_in: usize) -> Self {
+        let (n_dense, n_acc) = (n_in.next_multiple_of(16), net.n_in - n_in);
+        assert!(n_acc.is_multiple_of(64) && net.h1.is_multiple_of(8));
+        let rows = || net.l1_w.as_slice().chunks_exact(net.stride1).take(net.h1);
+        let mut w_dense = super::weights::AlignedI16::zeroed(net.h1 * n_dense);
+        for (d, r) in w_dense.as_mut_slice().chunks_exact_mut(n_dense).zip(rows()) {
+            d[..n_in].copy_from_slice(&r[..n_in]);
+        }
+        let w_acc = rows().flat_map(|r| r[n_in..net.n_in].iter().map(|&v| v as i8)).collect();
+        SplitLayer {
+            n_dense,
+            n_acc,
+            w_dense,
+            w_acc,
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn split_layer_avx2(
+    l: &SplitLayer,
+    b: &[i32],
+    x: &[i16],
+    acc_in: &[u8],
+    shift: u32,
+    out: &mut [i16],
+) {
+    use std::arch::x86_64::*;
+    assert!(x.len() >= l.n_dense && acc_in.len() >= l.n_acc && b.len() >= out.len());
+    assert!(out.len().is_multiple_of(8) && l.w_acc.len() >= out.len() * l.n_acc);
+    unsafe {
+        let ones = std::hint::black_box(_mm256_set1_epi16(1));
+        for g in (0..out.len()).step_by(8) {
+            let mut acc = [_mm256_setzero_si256(); 8];
+            let rows = l.w_dense.as_slice().as_ptr().add(g * l.n_dense);
+            for i in (0..l.n_dense).step_by(16) {
+                let xv = _mm256_loadu_si256(x.as_ptr().add(i) as *const __m256i);
+                for (r, a) in acc.iter_mut().enumerate() {
+                    let wv = _mm256_loadu_si256(rows.add(r * l.n_dense + i) as *const __m256i);
+                    *a = _mm256_add_epi32(*a, _mm256_madd_epi16(wv, xv));
+                }
+            }
+            let rows = l.w_acc.as_ptr().add(g * l.n_acc);
+            for i in (0..l.n_acc).step_by(64) {
+                let x0 = _mm256_loadu_si256(acc_in.as_ptr().add(i) as *const __m256i);
+                let x1 = _mm256_loadu_si256(acc_in.as_ptr().add(i + 32) as *const __m256i);
+                for (r, a) in acc.iter_mut().enumerate() {
+                    let w = rows.add(r * l.n_acc + i) as *const __m256i;
+                    // Four products of at most 64 * 127 stay inside i16.
+                    let pairs = _mm256_add_epi16(
+                        _mm256_maddubs_epi16(x0, _mm256_loadu_si256(w)),
+                        _mm256_maddubs_epi16(x1, _mm256_loadu_si256(w.add(1))),
+                    );
+                    *a = _mm256_add_epi32(*a, _mm256_madd_epi16(pairs, ones));
+                }
+            }
+            activate8(&acc, b.as_ptr().add(g), shift, out.as_mut_ptr().add(g));
+        }
+    }
+}
+
+/// `forward` with the accumulator activations as bytes and layer 1 pre-split. Needs AVX2.
+#[cfg(target_arch = "x86_64")]
+pub fn forward_split(net: &EvalNetWeights, l: &SplitLayer, x: &[i16], acc_in: &[u8]) -> i32 {
+    debug_assert!(has_avx2());
+    let mut h1 = [0i16; MAX_H];
+    unsafe { split_layer_avx2(l, &net.l1_b, x, acc_in, net.s1, &mut h1[..net.h1]) };
+    forward_from_h1(net, &h1, true)
+}
+
 /// Input buffer wide enough for every layout (the NNUE head's is widest), padded to the
 /// layer-1 stride.
 pub const NUM_FEATURES_PAD: usize = super::weights::pad32({
@@ -375,6 +449,12 @@ pub fn forward(net: &EvalNetWeights, x: &[i16]) -> i32 {
         avx2,
     );
 
+    forward_from_h1(net, &h1, avx2)
+}
+
+/// Layers 2 and 3 over the layer-1 activations.
+#[inline(always)]
+fn forward_from_h1(net: &EvalNetWeights, h1: &[i16; MAX_H], avx2: bool) -> i32 {
     let mut h2 = [0i16; MAX_H];
     #[cfg(target_arch = "x86_64")]
     if avx2 && net.h2.is_multiple_of(8) && net.stride2.is_multiple_of(32) {
@@ -383,7 +463,7 @@ pub fn forward(net: &EvalNetWeights, x: &[i16]) -> i32 {
                 &net.l2_w8,
                 &net.l2_b,
                 net.stride2,
-                &h1,
+                h1,
                 net.s2,
                 &mut h2[..net.h2],
             )
@@ -393,7 +473,7 @@ pub fn forward(net: &EvalNetWeights, x: &[i16]) -> i32 {
             net.l2_w.as_slice(),
             &net.l2_b,
             net.stride2,
-            &h1,
+            h1,
             net.s2,
             &mut h2[..net.h2],
             avx2,
@@ -404,7 +484,7 @@ pub fn forward(net: &EvalNetWeights, x: &[i16]) -> i32 {
         net.l2_w.as_slice(),
         &net.l2_b,
         net.stride2,
-        &h1,
+        h1,
         net.s2,
         &mut h2[..net.h2],
         avx2,
