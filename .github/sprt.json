@@ -1,8 +1,8 @@
 {
-  "name": "677_nnue_long1",
-  "old": "c8c0b544e59a547c907a5122b1146a2cec49477c",
+  "name": "678_residual_fresh",
+  "old": "153c8022",
   "games": 6000,
-  "shards": 38,
+  "shards": 18,
   "variants": "base_only",
   "tc": "10+0.1",
   "elo0": 0,
