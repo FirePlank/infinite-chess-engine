@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Decide and apply automatic strength-based version bumps.
+"""Strength-based version bumps. No workflow runs this any more: releases are cut by hand with a
+version tag (.github/workflows/release.yml). `--dry-run` still shows the nominal Elo since the last tag.
 
 Scans commit messages since the last release tag, extracts each commit's
 SPRT-reported Elo, scales it to a whole-engine estimate over the 17 canonical

@@ -1,0 +1,74 @@
+# Builds the wasm engine and publishes it as a GitHub release when a version tag (v8.4.0, ...)
+# is pushed; ordinary commits never release. To cut one: raise `version` in Cargo.toml, write
+# .github/release-notes/<tag>.md (optional), commit, then tag that commit and push the tag.
+# The site downloads the zip by name, so keep it stable: apeiron-wasm-<tag>.zip
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release (with dry_run, any branch or commit)
+        required: true
+      dry_run:
+        description: Build only, publish nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      # The wasm build embeds Cargo.toml's version.
+      - name: Check that the tag matches Cargo.toml
+        if: ${{ !inputs.dry_run }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG, but Cargo.toml says $version"; exit 1; }
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@wasm-pack
+
+      - name: Build wasm engine (multithreaded, default)
+        run: wasm-pack build --target web --release
+
+      # Dotfiles are local dev markers, not build output.
+      - name: Zip pkg/
+        run: cd pkg && zip -r "$RUNNER_TEMP/apeiron-wasm.zip" . -x ".*"
+
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="apeiron-wasm-$TAG.zip"; mv "$RUNNER_TEMP/apeiron-wasm.zip" "$zip"
+          notes=".github/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then args=(--notes-file "$notes"); else args=(--generate-notes); fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$zip" --clobber
+          else
+            gh release create "$TAG" "$zip" --title "$TAG" "${args[@]}"
+          fi
