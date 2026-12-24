@@ -142,6 +142,8 @@ struct RelSink {
 struct Cfg<'a> {
     min_ply: usize,
     sample: f64,
+    from: f64,
+    nnue_only: bool,
     max_abs_cp: i32,
     quiet_tolerance: i32,
     perturb: usize,
@@ -242,6 +244,13 @@ struct Cli {
     /// Fraction of eligible SPRT positions to keep (decorrelates plies).
     #[arg(long, default_value_t = 0.35)]
     sprt_sample: f64,
+    /// Start of the sampled share, in [0, 1): 0.25 with a sample of 0.25 keeps the positions
+    /// that an earlier export of the same directory at 0.25 left out.
+    #[arg(long, default_value_t = 0.0)]
+    sprt_from: f64,
+    /// Write only the `--nnue-out` records; `--out` keeps just its header.
+    #[arg(long, requires = "nnue_out")]
+    nnue_only: bool,
     /// Fraction of eligible texel positions to keep.
     #[arg(long, default_value_t = 1.0)]
     texel_sample: f64,
@@ -673,7 +682,9 @@ fn consider(
         // The played move must be quiet: no capture, no promotion.
         && promo.is_none()
         && g.board.get_piece(tx, ty).is_none()
-        && (c.sample >= 1.0 || unit_interval(((game_id as u64) << 20) | ply as u64) < c.sample);
+        && (c.sample >= 1.0
+            || (c.from..c.from + c.sample)
+                .contains(&unit_interval(((game_id as u64) << 20) | ply as u64)));
     if eligible && !g.is_in_check() && !insufficient_material::evaluate_insufficient_material(g) {
         // A position --keep-hashes would drop later costs only its replay here, not a
         // clone and an eval.
@@ -771,6 +782,9 @@ fn consider(
             if fresh {
                 if pos.eval_kind == EvalKind::Generic {
                     write_nnue(&pos, &fc, stm_score, teacher, game.wdl, vid, source, game_id, ply);
+                }
+                if c.nnue_only {
+                    return;
                 }
                 for f in &x {
                     out.extend_from_slice(&f.to_le_bytes());
@@ -878,6 +892,12 @@ fn replay(
     let main = Cfg {
         min_ply: cli.min_ply,
         sample,
+        from: if game.source == SOURCE_SPRT {
+            cli.sprt_from
+        } else {
+            0.0
+        },
+        nnue_only: cli.nnue_only,
         max_abs_cp: cli.max_abs_cp,
         quiet_tolerance: cli.quiet_tolerance,
         perturb: cli.perturb,
@@ -893,6 +913,8 @@ fn replay(
         let cfg = Cfg {
             min_ply: cli.rel_min_ply,
             sample: cli.rel_sprt_sample,
+            from: 0.0,
+            nnue_only: false,
             max_abs_cp: cli.max_abs_cp,
             quiet_tolerance: cli.rel_quiet_tolerance,
             perturb: 0,

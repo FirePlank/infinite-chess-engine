@@ -122,6 +122,11 @@ python evalnet/train_nnue.py evalnet/nn/f15 --x-on-cpu --train-lambda-sprt 0.7 -
 cp evalnet/nn/net.bin src/eval_net/nnue.bin
 ```
 
+Fine-tuning the shipped net on new games is the usual round. `game_course.py PREFIX ARCHIVE_DIR` adds
+`PREFIX.td`: how each game went on after a position. `--td 0 --td-share 0.5` trains on it and the bare
+result in equal parts. `average_nets.py OUT.pt A.pt=0.5 B.pt=0.5` averages nets, but the average loses more
+to rounding than it gains until one more epoch repairs it (`--init OUT.pt --epochs 1 --qat-epochs 1 --lr 1e-4`).
+
 The trainer scores the blend on held-out games against the Stage-A target, next to the engine
 eval scaled down (blending shrinks the eval, which alone can help), and `--check-blob` checks
 a blob's integer pass against the engine's own output stored in each record.
