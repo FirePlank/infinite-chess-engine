@@ -9,21 +9,13 @@ use crate::moves::{Move, get_coord_bounds};
 use crate::search::see_ge;
 use crate::tiles::{Tile, local_coord};
 use smallvec::SmallVec;
-use std::cell::{Cell, LazyCell};
+use std::cell::LazyCell;
 
 /// Squares next to a royal that it may step to.
 pub struct Escapes {
     pub now: u32,
     /// The fewest that a safe check leaves: one that nothing can block, one along a line.
     pub left: [Option<u32>; 2],
-    /// Of each kind, a check that leaves none.
-    pub last: [Option<Move>; 2],
-}
-
-thread_local! {
-    /// The checks that leave the enemy king no square, by the side to move of the position
-    /// evaluated last.
-    pub static LAST_CHECKS: Cell<[Option<Move>; 2]> = const { Cell::new([None; 2]) };
 }
 
 /// Whether the exchange on `to` does not lose the piece moved there.
@@ -392,14 +384,6 @@ pub(crate) fn escapes(
     };
 
     let mut fewest: [Option<u32>; 2] = [None; 2];
-    let mut last = [None; 2];
-    let step = |piece: Piece, from: (i64, i64), to: (i64, i64)| {
-        Some(Move::new(
-            Coordinate::new(from.0, from.1),
-            Coordinate::new(to.0, to.1),
-            piece,
-        ))
-    };
     // Checks next to the king that it cannot take: the exchange still has to decide on them.
     let mut close: SmallVec<[CloseCheck; 8]> = SmallVec::new();
     let mut note = |piece: Piece,
@@ -409,8 +393,7 @@ pub(crate) fn escapes(
                     is_safe: &mut dyn FnMut() -> bool| {
         let (vx, vy) = (s.0 - kx, s.1 - ky);
         let near = vx.abs().max(vy.abs()) == 1;
-        let kind = usize::from(!leaps && !near);
-        let f = &mut fewest[kind];
+        let f = &mut fewest[usize::from(!leaps && !near)];
         // The first safe check needs the ring, so ask whether it is one before building that.
         let first = f.is_none();
         if *f == Some(0) || (first && !near && !is_safe()) {
@@ -423,16 +406,10 @@ pub(crate) fn escapes(
         }
         if near {
             if to >> ring_index(vx, vy) & 1 == 0 {
-                if piece == pawn {
-                    *f = Some(n);
-                    last[0] = step(piece, from, s).filter(|_| n == 0);
-                } else {
-                    close.push((n, piece, from, s));
-                }
+                close.push((n, piece, from, s));
             }
         } else if first || is_safe() {
             *f = Some(n);
-            last[kind] = step(piece, from, s).filter(|_| n == 0);
         }
     };
     each_check(&mut note);
@@ -489,13 +466,11 @@ pub(crate) fn escapes(
         }
         if holds(game, piece, from, to) {
             fewest[0] = Some(n);
-            last[0] = step(piece, from, to).filter(|_| n == 0);
             break;
         }
     }
     fewest.iter().any(Option::is_some).then(|| Escapes {
         now: ring.0.count_ones(),
         left: fewest,
-        last,
     })
 }

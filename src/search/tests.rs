@@ -906,25 +906,3 @@ fn depth_one_blowup_still_respects_the_hard_limit() {
         start.elapsed().as_millis()
     );
 }
-
-/// The queen mates from (5, 7), defended by her king; without the rook two squares stay free.
-#[test]
-fn evaluation_finds_mate_in_one() {
-    reset_world_bounds();
-    let mate = |icn: &str| {
-        let mut g = GameState::new();
-        g.setup_position_from_icn(icn);
-        evaluate(&g);
-        mate_by_last_check(&mut g).map(|m| (m.to.x, m.to.y))
-    };
-    assert_eq!(
-        mate("w 0/100 1 (8|1) K5,6|Q1,3|R20,9|k5,8|p-30,3|n9,30"),
-        Some((5, 7))
-    );
-    assert_eq!(mate("w 0/100 1 (8|1) K5,6|Q1,3|k5,8|p-30,3|n9,30"), None);
-    // The bishop would take her there, so she mates along the king's row.
-    assert_eq!(
-        mate("w 0/100 1 (8|1) K5,6|Q1,3|R20,9|k5,8|p-30,3|b9,11"),
-        Some((1, 8))
-    );
-}

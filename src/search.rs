@@ -4595,12 +4595,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         let mut raw = tt_data_static_eval;
         if raw == INFINITY + 1 {
             raw = evaluate(game);
-            if ply > 0
-                && ctx.excluded_move.is_none()
-                && let Some(score) = score_if_mate(searcher, game, ply, depth, raw, tt_pv)
-            {
-                return score;
-            }
 
             // Store the computed evaluation in TT immediately
             store_tt_with_shared(
@@ -6160,71 +6154,6 @@ fn skill_far_capture_score(
     }
 }
 
-/// Whether one of the checks the last evaluation of `game` noted, which leave the enemy king
-/// no square, is mate; returns it.
-fn mate_by_last_check(game: &mut GameState) -> Option<Move> {
-    let tries = crate::evaluation::escapes::LAST_CHECKS.take();
-    tries.into_iter().flatten().find(|m| {
-        let promotes = m.piece.piece_type() == PieceType::Pawn
-            && if m.piece.color() == PlayerColor::White {
-                m.to.y >= game.white_promo_rank_for(m.from.y)
-            } else {
-                m.to.y <= game.black_promo_rank_for(m.from.y)
-            };
-        if promotes || !StagedMoveGen::is_pseudo_legal(game, m) {
-            return false;
-        }
-        let undo = game.make_move(m);
-        let mut mate = !game.is_move_illegal() && game.is_in_check() && game.must_escape_check();
-        if mate {
-            let mut replies = MoveList::new();
-            game.get_evasion_moves_into(&mut replies);
-            for r in &replies {
-                let undo = game.make_move(r);
-                mate = game.is_move_illegal();
-                game.undo_move(r, undo);
-                if !mate {
-                    break;
-                }
-            }
-        }
-        game.undo_move(m, undo);
-        mate
-    })
-}
-
-/// The mate score of a position whose evaluation just noted a check that mates, stored.
-/// Weaker levels do not get it.
-#[inline]
-fn score_if_mate(
-    searcher: &mut Searcher,
-    game: &mut GameState,
-    ply: usize,
-    depth: usize,
-    static_eval: i32,
-    is_pv: bool,
-) -> Option<i32> {
-    if searcher.skill_qs_limit.is_some() {
-        return None;
-    }
-    let mate = mate_by_last_check(game)?;
-    let score = mate_in(ply + 1);
-    store_tt_with_shared(
-        searcher,
-        &StoreContext {
-            hash: game.hash,
-            depth: (depth + 6).min(MAX_PLY - 1),
-            flag: TTFlag::Exact,
-            score,
-            static_eval,
-            is_pv,
-            best_move: Some(mate),
-            ply,
-        },
-    );
-    Some(score)
-}
-
 fn quiescence(
     searcher: &mut Searcher,
     game: &mut GameState,
@@ -6363,11 +6292,6 @@ fn quiescence(
             if unadjusted_static_eval == INFINITY + 1 {
                 {
                     unadjusted_static_eval = evaluate(game);
-                    if let Some(score) =
-                        score_if_mate(searcher, game, ply, 0, unadjusted_static_eval, false)
-                    {
-                        return score;
-                    }
                 }
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
@@ -6389,11 +6313,6 @@ fn quiescence(
         } else {
             {
                 unadjusted_static_eval = evaluate(game);
-                if let Some(score) =
-                    score_if_mate(searcher, game, ply, 0, unadjusted_static_eval, false)
-                {
-                    return score;
-                }
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
         }
