@@ -12,7 +12,15 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 - **some tens of Elo** → minor bump
 - **fixes and small gains** → patch bump
 
-The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` on have not been played head to head yet, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
+The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` to `v8.4.0` have not been played head to head, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
+
+## v8.5.0 (2026-12-25)
+[compare to v8.4.0](https://github.com/FirePlank/infinite-chess-engine/compare/v8.4.0...v8.5.0)
+
+**+79 +/- 13 Elo** against v8.4.0, played head to head over 1,450 games on the 15 variants that use the NNUE. The match stopped early at the upper bound, which tends to overstate a gain.
+
+### Added
+- The NNUE reads 720 new features: every attacked piece with its cheapest attacker and how it is defended, and every piece that can check the enemy royal next move, with a safe check or without. It is retrained with them on 14M game positions and 1.3M search positions. They cost about 9% of the nodes per second, which the match includes
 
 ## v8.4.0 (2026-12-25)
 Commit: `e6d3d5c26f99c84242092d862a3f1943c61ea56a` • [compare to v8.3.0](https://github.com/FirePlank/infinite-chess-engine/compare/c8c0b544e59a547c907a5122b1146a2cec49477c...e6d3d5c26f99c84242092d862a3f1943c61ea56a)
