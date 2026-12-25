@@ -6154,70 +6154,6 @@ fn skill_far_capture_score(
     }
 }
 
-/// Those of `checks` to a safe empty square from where the piece also hits an enemy piece
-/// that is loose or worth more, maybe behind the king, and that `gain` is not too much for.
-fn forking_checks(game: &GameState, checks: &[Move], gain: i32, out: &mut MoveList) {
-    use crate::board::Coordinate;
-    use crate::moves::is_square_attacked;
-    let value = crate::evaluation::get_piece_value_base;
-    let us = game.turn;
-    let them = us.opponent();
-    let Some(&king) = game.enemy_king_pos() else {
-        return;
-    };
-    let indices = &game.spatial_indices;
-    let attacked = |at: &Coordinate| is_square_attacked(&game.board, at, them, indices);
-    let pieces = if us == PlayerColor::White {
-        &game.black_pieces
-    } else {
-        &game.white_pieces
-    };
-    // The targets, and whether each is defended once that is asked.
-    let mut targets: smallvec::SmallVec<[(Coordinate, i32, Option<bool>); 16]> = pieces
-        .iter()
-        .filter_map(|&(x, y)| {
-            let p = game.board.get_piece(x, y)?;
-            let v = value(p.piece_type());
-            let fits = !p.piece_type().is_royal() && v >= 250 && v >= gain;
-            fits.then_some((Coordinate::new(x, y), v, None))
-        })
-        .collect();
-    for m in checks {
-        // A square may be on the list twice, once per way to check from it.
-        let known = out.iter().any(|o| o.from == m.from && o.to == m.to);
-        if known || game.board.get_piece(m.to.x, m.to.y).is_some() {
-            continue;
-        }
-        let hits = |from: &Coordinate, to: &Coordinate| {
-            crate::moves::is_piece_attacking_square(
-                &game.board,
-                &m.piece,
-                from,
-                to,
-                indices,
-                &game.game_rules,
-            )
-        };
-        let way = |a: &Coordinate, b: &Coordinate| {
-            let (dx, dy) = (b.x - a.x, b.y - a.y);
-            (dx == 0 || dy == 0 || dx.abs() == dy.abs()).then_some((dx.signum(), dy.signum()))
-        };
-        let to_king = way(&m.to, &king);
-        let own = value(m.piece.piece_type());
-        let forks = targets.iter_mut().any(|(at, v, defended)| {
-            let behind = to_king.is_some() && to_king == way(&king, at);
-            (hits(&m.to, at) || (behind && hits(&king, at)))
-                && (*v > own + 100 || !*defended.get_or_insert_with(|| attacked(at)))
-        });
-        if forks && !attacked(&m.to) {
-            out.push(*m);
-        }
-    }
-}
-
-/// The last ply of quiescence that tries quiet checks which fork.
-const QS_FORK_PLY: usize = 2;
-
 fn quiescence(
     searcher: &mut Searcher,
     game: &mut GameState,
@@ -6339,8 +6275,6 @@ fn quiescence(
     let mut unadjusted_static_eval = INFINITY + 1;
     let mut best_value;
     let mut best_move: Option<Move> = None;
-    // Whether the position evaluated last is this one.
-    let mut evaluated = false;
 
     if tactical_check {
         best_value = -INFINITY;
@@ -6358,7 +6292,6 @@ fn quiescence(
             if unadjusted_static_eval == INFINITY + 1 {
                 {
                     unadjusted_static_eval = evaluate(game);
-                    evaluated = true;
                 }
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
@@ -6380,7 +6313,6 @@ fn quiescence(
         } else {
             {
                 unadjusted_static_eval = evaluate(game);
-                evaluated = true;
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
         }
@@ -6550,20 +6482,7 @@ fn quiescence(
         None => Some(PieceType::Queen), // the generator's default set
     };
 
-    let captures = tactical_moves.len();
-    if evaluated && qs_ply <= QS_FORK_PLY && searcher.skill_qs_limit.is_none() {
-        let gain = alpha
-            .saturating_sub(best_value)
-            .saturating_sub(delta_margin);
-        crate::evaluation::escapes::CHECKS.with_borrow(|checks| {
-            if !checks.is_empty() {
-                forking_checks(game, checks, gain, &mut tactical_moves);
-            }
-        });
-    }
-
-    for (i, m) in tactical_moves.iter().enumerate() {
-        let is_fork = i >= captures;
+    for m in tactical_moves.iter() {
         // Compute essential move properties
         let captured = game.board.get_piece(m.to.x, m.to.y);
         if !in_check && m.promotion.is_some() && best_promo.is_some() && m.promotion != best_promo {
@@ -6622,12 +6541,7 @@ fn quiescence(
             continue;
         }
 
-        if !captures_royal_for_win
-            && !tactical_check
-            && !is_loss(best_value)
-            && !is_recapture
-            && !is_fork
-        {
+        if !captures_royal_for_win && !tactical_check && !is_loss(best_value) && !is_recapture {
             // A slightly losing capture can still be the point of a combination, so
             // the floor sits below zero rather than at it. Both tests are
             // thresholds, so one see_ge early-outs where a full swap would not.

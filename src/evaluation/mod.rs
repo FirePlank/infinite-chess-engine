@@ -220,7 +220,6 @@ fn variant_eval(game: &GameState) -> i32 {
 /// Main evaluation entry point.
 #[inline]
 pub fn evaluate(game: &GameState) -> i32 {
-    escapes::CHECKS.with_borrow_mut(Vec::clear);
     if insufficient_material::evaluate_insufficient_material(game) {
         return 0;
     }

@@ -906,22 +906,3 @@ fn depth_one_blowup_still_respects_the_hard_limit() {
         start.elapsed().as_millis()
     );
 }
-
-/// The queen checks from (20, 10) and hits the bishop, which nothing defends.
-#[test]
-fn quiescence_finds_a_forking_check() {
-    reset_world_bounds();
-    let gain = |bishop: &str| {
-        let mut searcher = Box::new(Searcher::new(1000));
-        let mut g = GameState::new();
-        let icn = format!("w 0/100 1 (8|1) K0,0|Q10,0|P1,2|P2,2|k20,30|p21,29|{bishop}");
-        g.setup_position_from_icn(&icn);
-        let quiet = evaluate(&g);
-        quiescence(&mut searcher, &mut g, 0, 0, -10000, 10000, NodeType::PV) - quiet
-    };
-    assert!(gain("b30,10") > 200);
-    // Off the row the queen checks along.
-    assert!(gain("b33,11") < 50);
-    // Defended by a knight.
-    assert!(gain("b30,10|n31,12") < 50);
-}

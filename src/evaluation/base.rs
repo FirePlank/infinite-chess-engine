@@ -3616,15 +3616,6 @@ fn safe_check_units(
             let safe = own.iter().any(|f| is_safe(f.2));
             out.pieces.push((pieces[own[0].1 as usize].2, safe));
         }
-        if them == game.turn {
-            super::escapes::CHECKS.with_borrow_mut(|checks| {
-                checks.extend(found.iter().map(|&(_, n, (sx, sy))| {
-                    let (x, y, piece) = pieces[n as usize];
-                    let (from, to) = (Coordinate::new(x, y), Coordinate::new(sx, sy));
-                    crate::moves::Move::new(from, to, piece)
-                }));
-            });
-        }
         out.escapes = escapes(game, (kx, ky), them, king_rays, pieces, |note| {
             for &(set, n, s) in &found {
                 let (x, y, piece) = pieces[n as usize];
