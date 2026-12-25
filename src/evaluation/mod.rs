@@ -223,6 +223,7 @@ pub fn evaluate(game: &GameState) -> i32 {
     if insufficient_material::evaluate_insufficient_material(game) {
         return 0;
     }
+    escapes::LAST_CHECKS.set([None; 2]);
     let raw_eval = match game.eval_kind {
         EvalKind::Chess | EvalKind::Obstocean | EvalKind::PawnHorde => variant_eval(game),
         EvalKind::Generic => base::evaluate(game),

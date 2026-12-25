@@ -732,6 +732,8 @@ pub fn evaluate(game: &GameState) -> i32 {
     fc.hits.clear();
     let score = evaluate_inner_traced(game, &mut fc);
     let score = crate::eval_net::generic_score(game, &fc, score);
+    let king = &fc.checkers[usize::from(game.turn == PlayerColor::White)];
+    super::escapes::LAST_CHECKS.set(king.escapes.as_ref().map_or([None; 2], |e| e.last));
     HITS.set(fc.hits);
     score
 }
