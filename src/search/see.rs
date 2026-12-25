@@ -101,7 +101,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     let mut depth = 1;
     gain[0] = captured_val + promo_gain;
 
-    let mut side = game.turn;
+    let mut side = mover_color;
     let mut occ_val = mover_val;
 
     // 2. Active Attacker Collection

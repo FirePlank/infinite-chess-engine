@@ -2,6 +2,7 @@
 //! `variants/` exists only where a variant needs something base cannot express.
 
 pub mod base;
+pub(crate) mod escapes;
 pub mod eval_kind;
 pub mod helpers;
 pub mod insufficient_material;

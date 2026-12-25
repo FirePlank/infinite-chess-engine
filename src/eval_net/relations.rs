@@ -1,7 +1,8 @@
 //! NNUE features between pieces, which the piece-and-offset features cannot express: every
 //! attacked piece (type, cheapest attacker, how it is defended) and every piece with a check
-//! on the enemy's first royal (with a safe check square or without). Built from scratch each
-//! evaluation and added on top of the incremental accumulators.
+//! on the enemy's first royal (with a safe check square or without), and how many squares
+//! that royal can step to, now and after the safe check that leaves the fewest. Built from
+//! scratch each evaluation and added on top of the incremental accumulators.
 
 use super::features::FeatureCollector;
 use super::nnue::NT;
@@ -19,7 +20,12 @@ const DEFENCES: usize = 3;
 const PER_PIECE: usize = CLASSES * DEFENCES;
 const NUM_SAFETY: usize = 2 * NT * PER_PIECE;
 /// Rows of this module, numbered from 0.
-pub const NUM_RELATIONS: usize = NUM_SAFETY + 2 * NT * 2;
+pub const NUM_RELATIONS: usize = NUM_CHECKED + 2 * 4 * NUM_BUCKETS;
+/// Where the rows of a royal's escape squares start.
+const NUM_CHECKED: usize = NUM_SAFETY + 2 * NT * 2;
+/// Buckets of a number of escape squares, the last for a royal that faces no such check.
+const NUM_BUCKETS: usize = 7;
+const ESCAPES: [usize; 9] = [0, 1, 2, 3, 4, 4, 5, 5, 5];
 
 /// Relation rows of White's view and of Black's.
 pub type Rows = [SmallVec<[u16; 64]>; 2];
@@ -286,11 +292,22 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector) -> Rows {
             }
         }
     });
-    for (royal, list) in fc.checkers.iter().enumerate() {
-        for &(p, safe) in list {
+    for (royal, checks) in fc.checkers.iter().enumerate() {
+        for &(p, safe) in &checks.pieces {
             push(&mut out, 1 - royal, p.piece_type(), |q| {
                 NUM_SAFETY + q * 2 + usize::from(safe)
             });
+        }
+        let (now, [leaps, along]) = checks
+            .escapes
+            .as_ref()
+            .map_or((None, [None; 2]), |e| (Some(e.now), e.left));
+        let fewest = leaps.into_iter().chain(along).min();
+        for (k, n) in [leaps, along, now, fewest].into_iter().enumerate() {
+            let r =
+                NUM_CHECKED + k * NUM_BUCKETS + n.map_or(NUM_BUCKETS - 1, |n| ESCAPES[n as usize]);
+            out[royal].push(r as u16);
+            out[1 - royal].push((r + 4 * NUM_BUCKETS) as u16);
         }
     }
     out
@@ -383,6 +400,27 @@ mod tests {
         }
         out.iter_mut().for_each(|r| r.sort_unstable());
         out
+    }
+
+    /// A queen can check from (5, 7), next to the king: only a defended one takes that square.
+    #[test]
+    fn escape_rows_see_what_defends_the_checker() {
+        let left_after_close_check = |defender: &str| {
+            let mut g = GameState::new();
+            g.setup_position_from_icn(&format!("w 0/100 1 (8|1) K20,1|Q1,3|k5,8|n9,20{defender}"));
+            let black = &rows(&g)[1];
+            let first = NUM_CHECKED as u16;
+            black
+                .iter()
+                .find(|r| (first..first + NUM_BUCKETS as u16).contains(r))
+                .unwrap()
+                - first
+        };
+        assert_eq!(left_after_close_check(""), NUM_BUCKETS as u16 - 1);
+        // A pawn, a bishop behind the queen, and a rook that also takes a flight square.
+        assert_eq!(left_after_close_check("|P6,6"), 2);
+        assert_eq!(left_after_close_check("|B0,2"), 2);
+        assert_eq!(left_after_close_check("|P6,6|R4,30"), 1);
     }
 
     #[test]
