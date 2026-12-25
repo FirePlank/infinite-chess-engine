@@ -1,6 +1,9 @@
 //! Precomputed leaper attack masks for 8x8 tiles, indexed
 //! `[from_local_square][neighbor_tile_index]`. The neighbor index encodes (dx, dy) in
 //! {-1, 0, 1} as (dy+1)*3 + (dx+1), so index 4 is the piece's own tile.
+use crate::attacks::{
+    CAMEL_MASK, GIRAFFE_MASK, HAWK_MASK, KING_MASK, KNIGHT_MASK, PieceTypeMask, ZEBRA_MASK,
+};
 use crate::tiles::TILE_SIZE;
 
 // Mask Generation Helpers
@@ -166,6 +169,31 @@ pub static ZEBRA_MASKS: [[u64; 9]; 64] = generate_masks(&ZEBRA_OFFSETS);
 
 /// Hawk attack masks (2-3 range compass)
 pub static HAWK_MASKS: [[u64; 9]; 64] = generate_masks(&HAWK_OFFSETS);
+
+/// The leaper masks with the piece types each is for.
+pub static LEAPERS: [(&[[u64; 9]; 64], PieceTypeMask); 6] = [
+    (&KNIGHT_MASKS, KNIGHT_MASK),
+    (&KING_MASKS, KING_MASK),
+    (&CAMEL_MASKS, CAMEL_MASK),
+    (&GIRAFFE_MASKS, GIRAFFE_MASK),
+    (&ZEBRA_MASKS, ZEBRA_MASK),
+    (&HAWK_MASKS, HAWK_MASK),
+];
+
+/// Leapers that reach further than [`CLOSE_MASKS`].
+pub const FAR_LEAPERS: PieceTypeMask = CAMEL_MASK | GIRAFFE_MASK | ZEBRA_MASK | HAWK_MASK;
+
+/// Where a knight, king or pawn may stand to hit a square: with none of [`FAR_LEAPERS`] on
+/// a tile and nothing here, nothing on it leaps there.
+pub static CLOSE_MASKS: [[u64; 9]; 64] = {
+    let mut m = KNIGHT_MASKS;
+    let mut i = 0;
+    while i < 64 * 9 {
+        m[i / 9][i % 9] |= KING_MASKS[i / 9][i % 9];
+        i += 1;
+    }
+    m
+};
 
 /// White pawn attack masks (attacking squares, not movement)
 pub static WHITE_PAWN_ATTACK_MASKS: [[u64; 9]; 64] = generate_masks(&WHITE_PAWN_ATTACK_OFFSETS);

@@ -1,7 +1,8 @@
 //! NNUE features between pieces, which the piece-and-offset features cannot express: every
 //! attacked piece (type, cheapest attacker, how it is defended) and every piece with a check
-//! on the enemy's first royal (with a safe check square or without). Built from scratch each
-//! evaluation and added on top of the incremental accumulators.
+//! on the enemy's first royal (with a safe check square or without), and how many squares
+//! that royal can step to, now and after the safe check that leaves the fewest. Built from
+//! scratch each evaluation and added on top of the incremental accumulators.
 
 use super::features::FeatureCollector;
 use super::nnue::NT;
@@ -19,7 +20,12 @@ const DEFENCES: usize = 3;
 const PER_PIECE: usize = CLASSES * DEFENCES;
 const NUM_SAFETY: usize = 2 * NT * PER_PIECE;
 /// Rows of this module, numbered from 0.
-pub const NUM_RELATIONS: usize = NUM_SAFETY + 2 * NT * 2;
+pub const NUM_RELATIONS: usize = NUM_CHECKED + 2 * 4 * NUM_BUCKETS;
+/// Where the rows of a royal's escape squares start.
+const NUM_CHECKED: usize = NUM_SAFETY + 2 * NT * 2;
+/// Buckets of a number of escape squares.
+const NUM_BUCKETS: usize = 6;
+const ESCAPES: [usize; 9] = [0, 1, 2, 3, 4, 4, 5, 5, 5];
 
 /// Relation rows of White's view and of Black's.
 pub type Rows = [SmallVec<[u16; 64]>; 2];
@@ -77,16 +83,6 @@ fn class(t: PieceType) -> usize {
 
 type Leaps = [[u64; 9]; 64];
 
-static CENTAUR_MASKS: Leaps = {
-    let mut m = masks::KNIGHT_MASKS;
-    let mut i = 0;
-    while i < 64 * 9 {
-        m[i / 9][i % 9] |= masks::KING_MASKS[i / 9][i % 9];
-        i += 1;
-    }
-    m
-};
-
 /// Per piece type, the squares it leaps to from each square, in the 3x3 tiles around it.
 static LEAPS: [Option<&Leaps>; 32] = {
     use PieceType::*;
@@ -99,8 +95,8 @@ static LEAPS: [Option<&Leaps>; 32] = {
     }
     t[King as usize] = Some(&masks::KING_MASKS);
     t[Guard as usize] = Some(&masks::KING_MASKS);
-    t[Centaur as usize] = Some(&CENTAUR_MASKS);
-    t[RoyalCentaur as usize] = Some(&CENTAUR_MASKS);
+    t[Centaur as usize] = Some(&masks::CLOSE_MASKS);
+    t[RoyalCentaur as usize] = Some(&masks::CLOSE_MASKS);
     t[Camel as usize] = Some(&masks::CAMEL_MASKS);
     t[Giraffe as usize] = Some(&masks::GIRAFFE_MASKS);
     t[Zebra as usize] = Some(&masks::ZEBRA_MASKS);
@@ -111,10 +107,11 @@ static LEAPS: [Option<&Leaps>; 32] = {
 const ANY_LEAPER: PieceTypeMask =
     KNIGHT_MASK | KING_MASK | CAMEL_MASK | GIRAFFE_MASK | ZEBRA_MASK | HAWK_MASK;
 /// Movers with neither a line nor a leap mask: their attacks are tested piece by piece.
-const ODD: PieceTypeMask = make_mask(&[PieceType::Knightrider, PieceType::Rose, PieceType::Huygen]);
+pub(crate) const ODD: PieceTypeMask =
+    make_mask(&[PieceType::Knightrider, PieceType::Rose, PieceType::Huygen]);
 
 /// Squares hit by sliders: x, y, then colour * CLASSES + attacker class.
-pub type SliderHits = SmallVec<[(i64, i64, u8); 64]>;
+pub type SliderHits = Vec<(i64, i64, u8)>;
 
 /// Notes the squares both ends of a slider's line stand on.
 #[inline]
@@ -265,6 +262,9 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector) -> Rows {
                 }
                 let by_piece = m[c][1] | m[c][2] | m[c][3] | m[c][4];
                 for (k, hit) in m[1 - c].iter().enumerate() {
+                    if left == 0 {
+                        break;
+                    }
                     let mut bits = left & hit;
                     left &= !bits;
                     while bits != 0 {
@@ -286,11 +286,21 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector) -> Rows {
             }
         }
     });
-    for (royal, list) in fc.checkers.iter().enumerate() {
-        for &(p, safe) in list {
+    for (royal, checks) in fc.checkers.iter().enumerate() {
+        for &(p, safe) in &checks.pieces {
             push(&mut out, 1 - royal, p.piece_type(), |q| {
                 NUM_SAFETY + q * 2 + usize::from(safe)
             });
+        }
+        if let Some(e) = &checks.escapes {
+            let fewest = e.left.into_iter().flatten().min();
+            let counts = [e.left[0], e.left[1], Some(e.now), fewest];
+            for (k, n) in counts.into_iter().enumerate() {
+                let Some(n) = n else { continue };
+                let r = NUM_CHECKED + k * NUM_BUCKETS + ESCAPES[n as usize];
+                out[royal].push(r as u16);
+                out[1 - royal].push((r + 4 * NUM_BUCKETS) as u16);
+            }
         }
     }
     out
@@ -307,7 +317,7 @@ fn push(out: &mut Rows, c: usize, t: PieceType, f: impl Fn(usize) -> usize) {
 }
 
 /// Whether the knightrider, rose or huygen `p` hits `to`.
-fn odd_hits(game: &GameState, p: &Piece, from: &Coordinate, to: &Coordinate) -> bool {
+pub(crate) fn odd_hits(game: &GameState, p: &Piece, from: &Coordinate, to: &Coordinate) -> bool {
     let (dx, dy) = (from.x.abs_diff(to.x), from.y.abs_diff(to.y));
     match p.piece_type() {
         PieceType::Knightrider => {
@@ -383,6 +393,26 @@ mod tests {
         }
         out.iter_mut().for_each(|r| r.sort_unstable());
         out
+    }
+
+    /// A queen can check from (5, 7), next to the king: only a defended one takes that square.
+    #[test]
+    fn escape_rows_see_what_defends_the_checker() {
+        let left_after_close_check = |defender: &str| {
+            let mut g = GameState::new();
+            g.setup_position_from_icn(&format!("w 0/100 1 (8|1) K20,1|Q1,3|k5,8|n9,20{defender}"));
+            let black = &rows(&g)[1];
+            let first = NUM_CHECKED as u16;
+            black
+                .iter()
+                .find(|r| (first..first + NUM_BUCKETS as u16).contains(r))
+                .map(|r| r - first)
+        };
+        assert_eq!(left_after_close_check(""), None);
+        // A pawn, a bishop behind the queen, and a rook that also takes a flight square.
+        assert_eq!(left_after_close_check("|P6,6"), Some(2));
+        assert_eq!(left_after_close_check("|B0,2"), Some(2));
+        assert_eq!(left_after_close_check("|P6,6|R4,30"), Some(1));
     }
 
     #[test]

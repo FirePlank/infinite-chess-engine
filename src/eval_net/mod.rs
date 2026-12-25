@@ -15,6 +15,7 @@ pub mod relations;
 mod weights;
 
 pub use inference::RESIDUAL_CAP;
+pub use relations::SliderHits;
 #[cfg(any(test, feature = "bench_positions"))]
 pub use inference::kernel_selftest;
 

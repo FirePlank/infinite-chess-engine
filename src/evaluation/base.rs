@@ -4,6 +4,7 @@ use crate::game::{GameState, WinCondition};
 use smallvec::SmallVec;
 use std::cell::{Cell, UnsafeCell};
 
+use super::escapes::{Escapes, escapes};
 use super::piece_reach::{
     MAX_BATCHED_RIDERS, RiderRays, evaluate_compound_leap_threats, evaluate_huygen_reach,
     evaluate_rose_reach, fill_knightrider_rays, knightrider_rays, score_knightrider_rays,
@@ -624,33 +625,89 @@ pub(crate) fn sort_squares(v: &mut [(i64, i64)]) {
     }
 }
 
-/// Probe a square offset (dx, dy) from a piece at local tile index `idx`.
-/// Targets that stay inside the current 8x8 tile are read straight from the
-/// tile's bitboard/piece array, skipping the TileTable hash probe.
+/// A tile's squares with ranks and files swapped: square (x, y) to (y, x).
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn tile_local_probe(
-    board: &crate::board::Board,
-    occ_all: u64,
-    piece_arr: &[u8; 64],
-    idx: usize,
-    x: i64,
-    y: i64,
-    dx: i64,
-    dy: i64,
-) -> Option<crate::board::Piece> {
-    let lx = (idx % 8) as i64 + dx;
-    let ly = (idx / 8) as i64 + dy;
-    if (0..8).contains(&lx) && (0..8).contains(&ly) {
-        let ti = (ly * 8 + lx) as usize;
-        if (occ_all >> ti) & 1 != 0 {
-            Some(crate::board::Piece::from_packed(piece_arr[ti]))
+const fn swap_ranks_and_files(mut b: u64) -> u64 {
+    let mut t = (b ^ (b << 28)) & 0x0f0f_0f0f_0000_0000;
+    b ^= t ^ (t >> 28);
+    t = (b ^ (b << 14)) & 0x3333_0000_3333_0000;
+    b ^= t ^ (t >> 14);
+    t = (b ^ (b << 7)) & 0x5500_5500_5500_5500;
+    b ^ t ^ (t >> 7)
+}
+
+/// The threat score of the pieces of the side not `white` on `squares` of `tile`; `raw` maps
+/// a piece's value to what threatening it is worth.
+#[inline(always)]
+fn threatened(
+    tile: &crate::tiles::Tile,
+    squares: u64,
+    white: bool,
+    raw: impl Fn(i32) -> i32,
+) -> i32 {
+    let mut bits = squares
+        & if white {
+            tile.occ_black
         } else {
-            None
-        }
-    } else {
-        board.get_piece(x + dx, y + dy)
+            tile.occ_white
+        };
+    let mut sum = 0;
+    while bits != 0 {
+        let i = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        let value = get_piece_value_base(Piece::from_packed(tile.piece[i]).piece_type());
+        sum += (raw(value) / slider_threat_div()).min(slider_threat_cap());
     }
+    sum
+}
+
+/// The threat score of `pawns` of one side, on `tile` at (cx, cy), against the pieces they hit.
+#[inline(always)]
+fn pawn_threats(
+    board: &crate::board::Board,
+    (cx, cy): (i64, i64),
+    tile: &crate::tiles::Tile,
+    pawns: u64,
+    white: bool,
+) -> i32 {
+    const A: u64 = 0x0101_0101_0101_0101;
+    let raw = |value: i32| (value - get_piece_value_base(PieceType::Pawn)).max(0);
+    let mut sum = 0;
+    let ahead = if white { pawns << 8 } else { pawns >> 8 };
+    let up = if white { 1 } else { -1 };
+    let leaving = pawns & if white { 0xff << 56 } else { 0xff };
+    // A pawn's two targets apart: one hit by two pawns counts twice.
+    for side in [-1, 1] {
+        let step = |b: u64| {
+            if side < 0 {
+                (b & !A) >> 1
+            } else {
+                (b & !(A << 7)) << 1
+            }
+        };
+        sum += threatened(tile, step(ahead), white, raw);
+        // Targets on the neighbouring tiles.
+        let over = |b: u64| {
+            if side < 0 {
+                (b & A) << 7
+            } else {
+                (b & A << 7) >> 7
+            }
+        };
+        let next = if white { leaving >> 56 } else { leaving << 56 };
+        for (squares, dx, dy) in [
+            (over(ahead), side, 0),
+            (step(next), 0, up),
+            (over(next), side, up),
+        ] {
+            if squares != 0
+                && let Some(t) = board.tiles.get_tile(cx + dx, cy + dy)
+            {
+                sum += threatened(t, squares, white, raw);
+            }
+        }
+    }
+    sum
 }
 
 // Main Evaluation
@@ -664,9 +721,19 @@ pub fn evaluate(game: &GameState) -> i32 {
     if !crate::eval_net::enabled() || net_off(game) {
         return evaluate_inner(game);
     }
-    let mut fc = crate::eval_net::FeatureCollector::default();
+    thread_local! {
+        /// Kept for its allocation.
+        static HITS: Cell<crate::eval_net::SliderHits> = const { Cell::new(Vec::new()) };
+    }
+    let mut fc = crate::eval_net::FeatureCollector {
+        hits: HITS.take(),
+        ..Default::default()
+    };
+    fc.hits.clear();
     let score = evaluate_inner_traced(game, &mut fc);
-    crate::eval_net::generic_score(game, &fc, score)
+    let score = crate::eval_net::generic_score(game, &fc, score);
+    HITS.set(fc.hits);
+    score
 }
 
 /// A strength level's view: basic chess in full, each later tier at the level's
@@ -757,10 +824,7 @@ pub fn evaluate_inner_traced<T: EvaluationTracer>(game: &GameState, tracer: &mut
 /// The evaluation and its terms by knowledge tier, from the side to move's
 /// perspective.
 #[inline]
-fn evaluate_inner_split<T: EvaluationTracer>(
-    game: &GameState,
-    tracer: &mut T,
-) -> (i32, EvalTiers) {
+fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -> (i32, EvalTiers) {
     let mut score = game.material_score;
     let mut tiers = EvalTiers::default();
     // Seeds the score, so it has to appear as a row or TOTAL is not the eval.
@@ -915,17 +979,6 @@ fn evaluate_inner_split<T: EvaluationTracer>(
     // board they are the pieces that can threaten from anywhere, and a fixed
     // tier would have to be re-cut every time the piece values are refitted.
 
-    const KNIGHT_OFFSETS: [(i64, i64); 8] = [
-        (2, 1),
-        (2, -1),
-        (-2, 1),
-        (-2, -1),
-        (1, 2),
-        (1, -2),
-        (-1, 2),
-        (-1, -2),
-    ];
-
     // Pawn advancement metrics
     let mut white_max_y = i64::MIN;
     let mut black_min_y = i64::MAX;
@@ -979,7 +1032,106 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                             b_ortho_count +=
                                 (tile.occ_ortho_sliders & tile.occ_black).count_ones() as i32;
 
-                            let mut bits = tile.occ_all;
+                            for white in [true, false] {
+                                let pawns = tile.occ_pawns
+                                    & if white {
+                                        tile.occ_white
+                                    } else {
+                                        !tile.occ_white
+                                    };
+                                if pawns == 0 {
+                                    continue;
+                                }
+                                let threats =
+                                    pawn_threats(&game.board, (cx, cy), tile, pawns, white);
+                                let (up, own, theirs, list) = if white {
+                                    w_pawn_threats += threats;
+                                    (
+                                        1,
+                                        &mut white_royal_tropisms,
+                                        black_royals,
+                                        &mut *white_pawns,
+                                    )
+                                } else {
+                                    b_pawn_threats += threats;
+                                    (
+                                        -1,
+                                        &mut black_royal_tropisms,
+                                        white_royals,
+                                        &mut *black_pawns,
+                                    )
+                                };
+                                let (mut bonus, mut penalty, mut nearest) = (0, 0, i64::MAX);
+                                let (mut storm, mut storms) = (0, 0);
+                                // File by file, the order the pawns are sorted into below.
+                                let mut bits = swap_ranks_and_files(pawns);
+                                while bits != 0 {
+                                    let i = bits.trailing_zeros() as i64;
+                                    bits &= bits - 1;
+                                    let (x, y) = (cx * 8 + i / 8, cy * 8 + i % 8);
+                                    list.push((x, y));
+                                    pawn_min_y = pawn_min_y.min(y);
+                                    pawn_max_y = pawn_max_y.max(y);
+                                    for king in own.iter_mut() {
+                                        const DEFENCE: [i32; 8] = [0, 33, 16, 11, 8, 6, 5, 4];
+                                        let d = (x - king.x).abs().max((y - king.y).abs());
+                                        if d <= 7 {
+                                            king.defender_units_in_distance[d as usize] +=
+                                                DEFENCE[d as usize];
+                                            king.near += i32::from(d != 0 && d <= 2);
+                                        }
+                                    }
+                                    // An extreme rank stands for none ahead: compare first.
+                                    let (from, to) = if white {
+                                        (y, game.white_promo_rank_for(y))
+                                    } else {
+                                        (game.black_promo_rank_for(y), y)
+                                    };
+                                    if from >= to {
+                                        penalty -= pawn_past_promo_penalty();
+                                    } else {
+                                        let dist = to - from;
+                                        nearest = nearest.min(dist);
+                                        bonus += ((pawn_full_value_threshold()
+                                            - dist.min(255) as i32)
+                                            * 6)
+                                        .max(-pawn_far_from_promo_max_penalty());
+                                        if white {
+                                            white_max_y = white_max_y.max(y);
+                                        } else {
+                                            black_min_y = black_min_y.min(y);
+                                        }
+                                    }
+                                    // Pawn storm on every enemy royal.
+                                    for king in theirs {
+                                        const BY_FILE: [i32; 4] = [110, 100, 80, 60];
+                                        const BY_RANK: [i32; 7] = [0, 30, 20, 12, 6, 3, 1];
+                                        let file = (x - king.x).abs();
+                                        let rank = (king.y - y) * up;
+                                        if file <= 3 && (1..=6).contains(&rank) {
+                                            storm += BY_RANK[rank as usize]
+                                                * BY_FILE[file as usize]
+                                                / 100;
+                                            storms += 1;
+                                        }
+                                    }
+                                }
+                                if white {
+                                    w_pawn_bonus += bonus;
+                                    w_pawn_penalty += penalty;
+                                    w_promo_dist = w_promo_dist.min(nearest);
+                                    w_pawn_storm_total += storm;
+                                    w_storm_count += storms;
+                                } else {
+                                    b_pawn_bonus += bonus;
+                                    b_pawn_penalty += penalty;
+                                    b_promo_dist = b_promo_dist.min(nearest);
+                                    b_pawn_storm_total += storm;
+                                    b_storm_count += storms;
+                                }
+                            }
+
+                            let mut bits = tile.occ_all & !tile.occ_pawns;
                             while bits != 0 {
                                 let idx = bits.trailing_zeros() as usize;
                                 bits &= bits - 1;
@@ -1015,7 +1167,6 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                     // Tropism weights divided by Chebyshev distance 1..=7.
                                     // Indexing replaces a per-piece-per-royal idiv.
                                     const DEF_NEUTRAL: [i32; 8] = [0, 25, 12, 8, 6, 5, 4, 3];
-                                    const DEF_PAWN: [i32; 8] = [0, 33, 16, 11, 8, 6, 5, 4];
                                     const DEF_PIECE: [i32; 8] = [0, 100, 50, 33, 25, 20, 16, 14];
 
                                     let (your_royals, enemy_royals) = if is_white {
@@ -1061,9 +1212,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                             }
                                         }
                                     } else {
-                                        let table = if matches!(pt, PieceType::Pawn) {
-                                            &DEF_PAWN
-                                        } else if !pt.is_royal() {
+                                        let table = if !pt.is_royal() {
                                             &DEF_PIECE
                                         } else {
                                             &[0i32; 8]
@@ -1090,15 +1239,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                 }
 
                                 // 2. Piece Collection (Optimized categorization)
-                                if pt == PieceType::Pawn {
-                                    pawn_min_y = pawn_min_y.min(y);
-                                    pawn_max_y = pawn_max_y.max(y);
-                                    if is_white {
-                                        white_pawns.push((x, y));
-                                    } else {
-                                        black_pawns.push((x, y));
-                                    }
-                                } else if !pt.is_neutral_type() {
+                                if !pt.is_neutral_type() {
                                     // Neutral pieces score no activity or attack;
                                     // they only help king safety defensively.
                                     piece_list.push((x, y, piece));
@@ -1110,8 +1251,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                     wall_count += 1;
                                 }
 
-                                // 3. Piece counts for scaling (Non-pawn, non-royal)
-                                if !is_neutral && pt != PieceType::Pawn && !pt.is_royal() {
+                                // 3. Piece counts for scaling (non-royal)
+                                if !is_neutral && !pt.is_royal() {
                                     if is_white {
                                         white_non_pawn_non_royal += 1;
                                     } else {
@@ -1119,8 +1260,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                     }
                                 }
 
-                                // 4. Cloud Stats (Non-pawn)
-                                if !is_neutral && pt != PieceType::Pawn {
+                                // 4. Cloud Stats
+                                if !is_neutral {
                                     let cw = get_centrality_weight(pt);
                                     if cw > 0 {
                                         let dx = 2 * x - ref_x;
@@ -1180,73 +1321,25 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                 }
 
                                 // 6. Interaction Threats
-                                if pt == PieceType::Pawn {
-                                    let enemy = if is_white {
-                                        PlayerColor::Black
-                                    } else {
-                                        PlayerColor::White
-                                    };
-                                    let dy = if is_white { 1 } else { -1 };
-                                    for dx in [-1i64, 1] {
-                                        if let Some(target) = tile_local_probe(
-                                            &game.board,
-                                            tile.occ_all,
-                                            &tile.piece,
-                                            idx,
-                                            x,
-                                            y,
-                                            dx,
-                                            dy,
-                                        ) && target.color() == enemy
-                                        {
-                                            let tt = target.piece_type();
-                                            let tv = get_piece_value_base(tt);
-                                            let raw = (tv - piece_val).max(0);
-                                            let add = (raw / slider_threat_div())
-                                                .min(slider_threat_cap());
-
-                                            if is_white {
-                                                w_pawn_threats += add;
-                                            } else {
-                                                b_pawn_threats += add;
-                                            }
-                                        }
-                                    }
-                                } else if pt == PieceType::Knight
+                                if pt == PieceType::Knight
                                     || pt == PieceType::Centaur
                                     || pt == PieceType::RoyalCentaur
                                 {
-                                    let enemy = if is_white {
-                                        PlayerColor::Black
+                                    let mut threats = 0;
+                                    let near = game.board.tiles.get_neighborhood(cx, cy);
+                                    let leaps = &crate::tiles::masks::KNIGHT_MASKS[idx];
+                                    for (tile, &leaps) in near.iter().zip(leaps) {
+                                        let Some(tile) = tile else { continue };
+                                        // The old value gates excluded the centaur from its own
+                                        // branch, since both required a cheap attacker.
+                                        threats += threatened(tile, leaps, is_white, |tv| {
+                                            (tv - piece_val).max(tv / 4)
+                                        });
+                                    }
+                                    if is_white {
+                                        w_minor_threats += threats;
                                     } else {
-                                        PlayerColor::White
-                                    };
-                                    for &(dx, dy) in &KNIGHT_OFFSETS {
-                                        if let Some(target) = tile_local_probe(
-                                            &game.board,
-                                            tile.occ_all,
-                                            &tile.piece,
-                                            idx,
-                                            x,
-                                            y,
-                                            dx,
-                                            dy,
-                                        ) && target.color() == enemy
-                                        {
-                                            let tt = target.piece_type();
-                                            let tv = get_piece_value_base(tt);
-                                            // The old value gates excluded the
-                                            // centaur from its own branch, since
-                                            // both required a cheap attacker.
-                                            let raw = (tv - piece_val).max(tv / 4);
-                                            let add = (raw / slider_threat_div())
-                                                .min(slider_threat_cap());
-                                            if is_white {
-                                                w_minor_threats += add;
-                                            } else {
-                                                b_minor_threats += add;
-                                            }
-                                        }
+                                        b_minor_threats += threats;
                                     }
                                 } else if crate::attacks::is_slider(pt) {
                                     // A slider attacks exactly the first piece on each of
@@ -1338,7 +1431,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                 }
 
                                 // 7. Threat points for urgency
-                                if !is_neutral && !pt.is_royal() && pt != PieceType::Pawn {
+                                if !is_neutral && !pt.is_royal() {
                                     const QUEEN_THREAT: i32 = 40;
                                     const ROOK_THREAT: i32 = 15;
                                     const BISHOP_THREAT: i32 = 10;
@@ -1371,97 +1464,6 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                         w_threat_points += tp;
                                     } else {
                                         black_threat_points += tp;
-                                    }
-                                }
-
-                                // 8. Pawn advancement, storm, and space metrics (unified pass)
-                                if pt == PieceType::Pawn {
-                                    if is_white {
-                                        let w_promo = game.white_promo_rank_for(y);
-                                        if y >= w_promo {
-                                            w_pawn_penalty -= pawn_past_promo_penalty();
-                                        } else {
-                                            let dist = w_promo - y;
-                                            w_promo_dist = w_promo_dist.min(dist);
-                                            let bonus = (pawn_full_value_threshold()
-                                                - dist.min(255) as i32)
-                                                * 6;
-
-                                            w_pawn_bonus +=
-                                                bonus.max(-pawn_far_from_promo_max_penalty());
-                                            if y > white_max_y {
-                                                white_max_y = y;
-                                            }
-                                        }
-                                        // Pawn storm: check distance to all black royals
-                                        for bk in black_royals {
-                                            let file_dist = (x - bk.x).abs();
-                                            if file_dist <= 3 {
-                                                let rank_dist = bk.y - y;
-                                                if (1..=6).contains(&rank_dist) {
-                                                    let adv_bonus: i32 = match rank_dist {
-                                                        1 => 30,
-                                                        2 => 20,
-                                                        3 => 12,
-                                                        4 => 6,
-                                                        5 => 3,
-                                                        _ => 1,
-                                                    };
-                                                    let file_scale: i32 = match file_dist {
-                                                        0 => 110,
-                                                        1 => 100,
-                                                        2 => 80,
-                                                        _ => 60,
-                                                    };
-                                                    w_pawn_storm_total +=
-                                                        adv_bonus * file_scale / 100;
-                                                    w_storm_count += 1;
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        let b_promo = game.black_promo_rank_for(y);
-                                        if y <= b_promo {
-                                            b_pawn_penalty -= pawn_past_promo_penalty();
-                                        } else {
-                                            let dist = y - b_promo;
-                                            b_promo_dist = b_promo_dist.min(dist);
-                                            let bonus = (pawn_full_value_threshold()
-                                                - dist.min(255) as i32)
-                                                * 6;
-
-                                            b_pawn_bonus +=
-                                                bonus.max(-pawn_far_from_promo_max_penalty());
-                                            if y < black_min_y {
-                                                black_min_y = y;
-                                            }
-                                        }
-                                        // Pawn storm: check distance to all white royals
-                                        for wk in white_royals {
-                                            let file_dist = (x - wk.x).abs();
-                                            if file_dist <= 3 {
-                                                let rank_dist = y - wk.y;
-                                                if (1..=6).contains(&rank_dist) {
-                                                    let adv_bonus: i32 = match rank_dist {
-                                                        1 => 30,
-                                                        2 => 20,
-                                                        3 => 12,
-                                                        4 => 6,
-                                                        5 => 3,
-                                                        _ => 1,
-                                                    };
-                                                    let file_scale: i32 = match file_dist {
-                                                        0 => 110,
-                                                        1 => 100,
-                                                        2 => 80,
-                                                        _ => 60,
-                                                    };
-                                                    b_pawn_storm_total +=
-                                                        adv_bonus * file_scale / 100;
-                                                    b_storm_count += 1;
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -3316,8 +3318,14 @@ fn evaluate_leaper_positioning(
     bonus
 }
 
-/// Pieces that can check a royal next move, and whether any of their check squares is safe.
-pub(crate) type Checkers = SmallVec<[(Piece, bool); 16]>;
+/// The checks a royal faces next move.
+#[derive(Default)]
+pub struct Checkers {
+    /// Pieces with a check, and whether any of their check squares is safe.
+    pub pieces: SmallVec<[(Piece, bool); 16]>,
+    /// Set when one of the checks is safe.
+    pub escapes: Option<Escapes>,
+}
 
 /// Danger units for the safe checks the enemy has next move, after Stockfish's SafeCheck.
 /// A check square is where an enemy piece's line crosses a king ray, so the cost scales
@@ -3606,8 +3614,14 @@ fn safe_check_units(
     if let Some(out) = checkers {
         for own in found.chunk_by(|a, b| a.1 == b.1) {
             let safe = own.iter().any(|f| is_safe(f.2));
-            out.push((pieces[own[0].1 as usize].2, safe));
+            out.pieces.push((pieces[own[0].1 as usize].2, safe));
         }
+        out.escapes = escapes(game, (kx, ky), them, king_rays, pieces, |note| {
+            for &(set, n, s) in &found {
+                let (x, y, piece) = pieces[n as usize];
+                note(piece, (x, y), s, set == LEAP, &mut || is_safe(s));
+            }
+        });
     }
     let units = |n: usize, u: [i32; 2]| match n {
         0 => 0,
