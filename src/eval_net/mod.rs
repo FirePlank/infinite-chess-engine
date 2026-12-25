@@ -11,6 +11,7 @@ pub use features::{
 
 mod inference;
 pub mod nnue;
+pub mod relations;
 mod weights;
 
 pub use inference::RESIDUAL_CAP;
@@ -51,7 +52,7 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
     } else {
         residual_of(net, game, fc)
     };
-    nn.blend(game, &x, score + sign * r)
+    nn.blend(game, fc, &x, score + sign * r)
 }
 
 /// Capped net residual in centipawns, White-ahead.

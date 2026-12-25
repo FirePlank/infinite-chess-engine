@@ -87,7 +87,7 @@ fn write_nnue(
     let mut sp: Vec<u16> = Vec::with_capacity(64);
     let mut n = [0u16; 2];
     for (v, view) in [pos.turn, pos.turn.opponent()].into_iter().enumerate() {
-        if !nnue::for_each_feature(pos, view, |f| {
+        if !nnue::for_each_feature(pos, fc, view, |f| {
             sp.push(f as u16);
             n[v] += 1;
         }) {

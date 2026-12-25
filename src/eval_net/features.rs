@@ -4,6 +4,7 @@
 //! `schema_hash` seals the layout into the weights file.
 
 use crate::board::{PieceType, PlayerColor};
+use crate::evaluation::base::Checkers;
 use crate::evaluation::base::EvaluationTracer;
 use crate::game::GameState;
 
@@ -349,6 +350,9 @@ pub struct FeatureCollector {
     pub rows: [(i32, i32); NUM_ROWS],
     pub inputs: EvalNetInputs,
     pub pawn: PawnNetInputs,
+    /// Squares sliders hit, and the pieces that can check [White's, Black's] first royal.
+    pub hits: super::relations::SliderHits,
+    pub checkers: [Checkers; 2],
 }
 
 impl EvaluationTracer for FeatureCollector {
@@ -390,6 +394,22 @@ impl EvaluationTracer for FeatureCollector {
     #[inline]
     fn record_pawn_inputs(&mut self, pawn: &PawnNetInputs) {
         self.pawn = *pawn;
+    }
+
+    #[inline]
+    fn checkers(&mut self, royal: PlayerColor) -> Option<&mut Checkers> {
+        Some(&mut self.checkers[usize::from(royal != PlayerColor::White)])
+    }
+
+    #[inline]
+    fn slider_hits(
+        &mut self,
+        own: PlayerColor,
+        pt: PieceType,
+        ends: [crate::moves::LineEnd; 2],
+        at: impl Fn(i64) -> (i64, i64),
+    ) {
+        super::relations::add_hits(&mut self.hits, own, pt, ends, at);
     }
 }
 

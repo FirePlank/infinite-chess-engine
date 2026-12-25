@@ -172,6 +172,9 @@ class Nnue(nn.Module):
         if any(k.startswith("head.") for k in sd):
             sd = {k: v for k, v in sd.items() if not k.startswith("head.")} | {
                 f"heads.{i}.{k[5:]}": v for i in range(len(self.heads)) for k, v in sd.items() if k.startswith("head.")}
+        # Features added since the checkpoint start from nothing.
+        if len(sd["ft"]) < len(self.ft):
+            sd = sd | {"ft": torch.cat([sd["ft"], sd["ft"].new_zeros(len(self.ft) - len(sd["ft"]), self.acc)])}
         return super().load_state_dict(sd, strict)
 
     def set_qat(self, on):
@@ -350,6 +353,8 @@ def main():
                     help="training target for SPRT records (default: --lambda-sprt); 1.0 = eval only")
     ap.add_argument("--td", type=int, help="column of the sets' .td files that replaces the bare result in training")
     ap.add_argument("--td-share", type=float, default=1.0, help="with --td, its share of the result half (the rest stays the bare result)")
+    ap.add_argument("--fast-from", type=int, help="sparse features from this one on learn --fast times as fast (new ones, on top of a trained net)")
+    ap.add_argument("--fast", type=float, default=8.0)
     ap.add_argument("--wd", type=float, default=0.0, help="AdamW weight decay")
     ap.add_argument("--val-mod", type=int, default=20, help="games with id %% val-mod == 0 validate")
     ap.add_argument("--max-records", type=int, default=0)
@@ -437,7 +442,10 @@ def main():
                 loss = args.blend_mix * blend_loss + (1 - args.blend_mix) * loss
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            was = None if args.fast_from is None else model.ft.data[args.fast_from :].clone()
             opt.step()
+            if was is not None:
+                model.ft.data[args.fast_from :] = was + args.fast * (model.ft.data[args.fast_from :] - was)
             sched.step()
             model.clamp_weights()
             tl += float(loss.detach())

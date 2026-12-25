@@ -1,16 +1,18 @@
 //! Board NNUE blended with the generic evaluator. Every coloured piece is a sparse feature
 //! (own/enemy x type x its offset from a view's first royal, log-bucketed per axis), and a
 //! pawn is a second one (own/enemy x its distance to promotion x its file offset), summed
-//! into one accumulator per view with shared weights; a head reads both views' activations
-//! after the Stage-A inputs and gives the side-to-move score. Integer and exact, so
-//! `evalnet/train_nnue.py` reproduces every output.
+//! into one accumulator per view with shared weights; `relations` adds rows for attacked
+//! pieces and safe checks. A head reads both views' activations after the Stage-A inputs and
+//! gives the side-to-move score. Integer and exact, so `evalnet/train_nnue.py` reproduces
+//! every output.
 //!
 //! Accumulators are kept per thread on a stack indexed by the game's ply and checked by
 //! hash: a position applies the board changes `make_move` logged since its nearest cached
 //! ancestor (a view whose royal anchor moved is rebuilt instead). Integer sums are exact in
-//! any order, so this always equals a rebuild.
+//! any order, so this always equals a rebuild. The relation rows are added to a copy.
 
 use super::features::{FeatureCollector, TAC_NET_INPUTS, tac_net_schema_hash};
+use super::relations::{self, relation_rows};
 use super::weights::{EvalNetWeights, pad32};
 use crate::board::{Piece, PieceType, PlayerColor};
 use crate::game::GameState;
@@ -24,7 +26,9 @@ pub const BUCKETS: usize = AXIS * AXIS;
 pub const NUM_BOARD: usize = 2 * NT * BUCKETS;
 /// Bands of a pawn's distance to promotion: 1 to 6 exact, 7-9, 10 and more.
 pub const PROMO_BANDS: usize = 8;
-pub const NUM_SPARSE: usize = NUM_BOARD + 2 * PROMO_BANDS * AXIS;
+/// Features kept in the incremental accumulators; the relation rows follow them.
+pub const NUM_KEPT: usize = NUM_BOARD + 2 * PROMO_BANDS * AXIS;
+pub const NUM_SPARSE: usize = NUM_KEPT + relations::NUM_RELATIONS;
 pub const ACC: usize = 128;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
@@ -148,7 +152,12 @@ fn pawn_feature(white_view: bool, ax: i64, x: i64, p: Piece, band: usize) -> u16
 }
 
 /// Calls `f` with every sparse feature of `view`; false when `view` has no royal.
-pub fn for_each_feature(game: &GameState, view: PlayerColor, mut f: impl FnMut(usize)) -> bool {
+pub fn for_each_feature(
+    game: &GameState,
+    fc: &FeatureCollector,
+    view: PlayerColor,
+    mut f: impl FnMut(usize),
+) -> bool {
     let royals = if view == PlayerColor::White {
         &game.white_royals
     } else {
@@ -166,6 +175,9 @@ pub fn for_each_feature(game: &GameState, view: PlayerColor, mut f: impl FnMut(u
         if let Some(band) = promo_band(game, y, p) {
             f(pawn_feature(view == PlayerColor::White, k.x, x, p, band) as usize);
         }
+    }
+    for &r in &relation_rows(game, fc)[usize::from(view != PlayerColor::White)] {
+        f(NUM_KEPT + r as usize);
     }
     true
 }
@@ -422,15 +434,24 @@ impl Nnue {
 
     /// Side-to-move score in centipawns, or None when a side has no royal.
     pub fn evaluate(&self, game: &GameState, fc: &FeatureCollector) -> Option<i32> {
-        self.evaluate_dense(game, &super::net_inputs(game, fc, DENSE, true))
+        self.evaluate_dense(game, fc, &super::net_inputs(game, fc, DENSE, true))
     }
 
     /// `evaluate` with the Stage-A perspective inputs already built.
-    pub fn evaluate_dense(&self, game: &GameState, dense: &[i16]) -> Option<i32> {
+    pub fn evaluate_dense(
+        &self,
+        game: &GameState,
+        fc: &FeatureCollector,
+        dense: &[i16],
+    ) -> Option<i32> {
         let (Some(wk), Some(bk)) = (game.white_royals.first(), game.black_royals.first()) else {
             return None;
         };
-        let acc = self.accumulators(game, [(wk.x, wk.y), (bk.x, bk.y)]);
+        let mut acc = self.accumulators(game, [(wk.x, wk.y), (bk.x, bk.y)]);
+        for (a, rows) in acc.iter_mut().zip(&mut relation_rows(game, fc)) {
+            rows.iter_mut().for_each(|r| *r += NUM_KEPT as u16);
+            self.rows::<true>(a, rows);
+        }
         let mut x = [0i16; pad32(HEAD_IN)];
         x[..DENSE].copy_from_slice(&dense[..DENSE]);
         // Side to move's view first.
@@ -455,8 +476,8 @@ impl Nnue {
 
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
     #[inline]
-    pub fn blend(&self, game: &GameState, dense: &[i16], hce: i32) -> i32 {
-        match self.evaluate_dense(game, dense) {
+    pub fn blend(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16], hce: i32) -> i32 {
+        match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
                 let share = share(game);
                 (hce * (100 - share) + nn * share) / 100
@@ -643,7 +664,7 @@ mod timing {
         println!("net_inputs {:?}/eval", t.elapsed() / it);
         let t = std::time::Instant::now();
         for _ in 0..it {
-            std::hint::black_box(n.evaluate_dense(std::hint::black_box(&g), &dense));
+            std::hint::black_box(n.evaluate_dense(std::hint::black_box(&g), &fc, &dense));
         }
         println!("evaluate_dense, cached accumulators {:?}/eval", t.elapsed() / it);
     }
