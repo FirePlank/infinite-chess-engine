@@ -108,7 +108,8 @@ Data files (`*.bin`) and `checkpoints/` are ignored by git.
 
 ## Board NNUE
 
-`src/eval_net/nnue.rs` blends a board net 50/50 with the generic evaluator (HCE + residual).
+`src/eval_net/nnue.rs` blends a board net (48-64%, `share`) with the generic evaluator
+(HCE + residual).
 Each coloured piece is a feature (own/enemy x type x offset from each side's first royal,
 log-bucketed per axis) in one 128-wide accumulator per view, updated incrementally from the
 moves `make_move` logs; a 414 -> 32 -> 32 -> 1 head reads both views after the 158 Stage-A

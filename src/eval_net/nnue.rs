@@ -31,8 +31,11 @@ pub const ACC: usize = 128;
 pub const QA: i16 = 64;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
-/// Share of the NNUE in the blended score, in percent.
-pub const BLEND: i32 = 60;
+/// The NNUE's share of the blended score, in percent: less with every piece chess does not
+/// have, since it has seen far fewer of each, down to 48.
+pub fn share(game: &GameState) -> i32 {
+    (64 - super::features::unusual_pieces(game) * 3 / 2).max(48)
+}
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
 
@@ -454,7 +457,10 @@ impl Nnue {
     #[inline]
     pub fn blend(&self, game: &GameState, dense: &[i16], hce: i32) -> i32 {
         match self.evaluate_dense(game, dense) {
-            Some(nn) => (hce * (100 - BLEND) + nn * BLEND) / 100,
+            Some(nn) => {
+                let share = share(game);
+                (hce * (100 - share) + nn * share) / 100
+            }
             None => hce,
         }
     }

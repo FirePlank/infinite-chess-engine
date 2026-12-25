@@ -119,10 +119,19 @@ pub const TAC_NET_INPUTS: usize = TYPE_NET_INPUTS + TAC_INPUTS;
 /// White-minus-Black count of each `TYPE_SLOTS` type. Material alone decides it, so a
 /// small table keyed by the material hash serves the few compositions a search visits.
 pub fn type_count_diffs(game: &GameState) -> [i16; TYPE_INPUTS] {
+    type_counts(game).0
+}
+
+/// Pieces on the board that chess does not have. Amazons are not counted: only Palace has them.
+pub fn unusual_pieces(game: &GameState) -> i32 {
+    type_counts(game).1 as i32
+}
+
+fn type_counts(game: &GameState) -> ([i16; TYPE_INPUTS], i16) {
     const SLOTS: usize = 64;
     thread_local! {
-        static SEEN: std::cell::RefCell<[(u64, [i16; TYPE_INPUTS]); SLOTS]> =
-            const { std::cell::RefCell::new([(0, [0; TYPE_INPUTS]); SLOTS]) };
+        static SEEN: std::cell::RefCell<[(u64, ([i16; TYPE_INPUTS], i16)); SLOTS]> =
+            const { std::cell::RefCell::new([(0, ([0; TYPE_INPUTS], 0)); SLOTS]) };
     }
     let key = game.material_hash;
     let slot = (key ^ (key >> 32)) as usize % SLOTS;
@@ -131,15 +140,17 @@ pub fn type_count_diffs(game: &GameState) -> [i16; TYPE_INPUTS] {
         return v;
     }
     let mut per_type = [0i16; 22];
+    let mut unusual = 0;
     for (_, _, p) in game.board.iter_all_pieces() {
         let t = (p.piece_type() as usize).min(21);
+        unusual += matches!(t, 3..=6 | 10..=15 | 17..=18) as i16;
         match p.color() {
             PlayerColor::White => per_type[t] += 1,
             PlayerColor::Black => per_type[t] -= 1,
             PlayerColor::Neutral => {}
         }
     }
-    let v = TYPE_SLOTS.map(|t| per_type[t as usize]);
+    let v = (TYPE_SLOTS.map(|t| per_type[t as usize]), unusual);
     SEEN.with(|c| c.borrow_mut()[slot] = (key, v));
     v
 }
