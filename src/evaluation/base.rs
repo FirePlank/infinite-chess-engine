@@ -4,7 +4,6 @@ use crate::game::{GameState, WinCondition};
 use smallvec::SmallVec;
 use std::cell::{Cell, UnsafeCell};
 
-use super::escapes::{Escapes, escapes};
 use super::piece_reach::{
     MAX_BATCHED_RIDERS, RiderRays, evaluate_compound_leap_threats, evaluate_huygen_reach,
     evaluate_rose_reach, fill_knightrider_rays, knightrider_rays, score_knightrider_rays,
@@ -3317,14 +3316,8 @@ fn evaluate_leaper_positioning(
     bonus
 }
 
-/// The checks a royal faces next move.
-#[derive(Default)]
-pub struct Checkers {
-    /// Pieces with a check, and whether any of their check squares is safe.
-    pub pieces: SmallVec<[(Piece, bool); 16]>,
-    /// Set when one of the checks is safe.
-    pub escapes: Option<Escapes>,
-}
+/// Pieces that can check a royal next move, and whether any of their check squares is safe.
+pub(crate) type Checkers = SmallVec<[(Piece, bool); 16]>;
 
 /// Danger units for the safe checks the enemy has next move, after Stockfish's SafeCheck.
 /// A check square is where an enemy piece's line crosses a king ray, so the cost scales
@@ -3613,14 +3606,8 @@ fn safe_check_units(
     if let Some(out) = checkers {
         for own in found.chunk_by(|a, b| a.1 == b.1) {
             let safe = own.iter().any(|f| is_safe(f.2));
-            out.pieces.push((pieces[own[0].1 as usize].2, safe));
+            out.push((pieces[own[0].1 as usize].2, safe));
         }
-        out.escapes = escapes(game, (kx, ky), them, king_rays, pieces, |note| {
-            for &(set, n, s) in &found {
-                let (x, y, piece) = pieces[n as usize];
-                note(piece, (x, y), s, set == LEAP, &mut || is_safe(s));
-            }
-        });
     }
     let units = |n: usize, u: [i32; 2]| match n {
         0 => 0,
