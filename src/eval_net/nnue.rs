@@ -33,6 +33,9 @@ pub const ACC: usize = 128;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
 pub const QA: i16 = 64;
+/// The accumulators sum in steps `1 << ACC_SHIFT` times finer than the head reads them in; half a
+/// step of the head's is in the net's biases, so that the shift rounds.
+const ACC_SHIFT: u32 = 2;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent: less with every piece chess does not
@@ -212,7 +215,7 @@ unsafe fn rows_avx2<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u
     }
 }
 
-/// Accumulator lanes clamped to 0..=QA, as bytes.
+/// Accumulator lanes in the head's steps, clamped to 0..=QA, as bytes.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn crelu_bytes_avx2(acc: &[i16; ACC], out: &mut [u8]) {
@@ -223,6 +226,10 @@ unsafe fn crelu_bytes_avx2(acc: &[i16; ACC], out: &mut [u8]) {
         for i in (0..ACC).step_by(32) {
             let lo = _mm256_loadu_si256(acc.as_ptr().add(i) as *const __m256i);
             let hi = _mm256_loadu_si256(acc.as_ptr().add(i + 16) as *const __m256i);
+            let (lo, hi) = (
+                _mm256_srai_epi16::<{ ACC_SHIFT as i32 }>(lo),
+                _mm256_srai_epi16::<{ ACC_SHIFT as i32 }>(hi),
+            );
             // packus works per 128-bit lane; the permute restores the order.
             let v = _mm256_permute4x64_epi64(_mm256_packus_epi16(lo, hi), 0b11_01_10_00);
             _mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, _mm256_min_epu8(v, max));
@@ -269,7 +276,11 @@ pub struct Nnue {
 
 /// Schema of the head's inputs: the Stage-A layout, then the two accumulators.
 pub fn schema_hash() -> u64 {
-    tac_net_schema_hash() ^ 0x494e_4e55_4501_0000 ^ ((NUM_SPARSE as u64) << 20) ^ ((ACC as u64) << 8)
+    tac_net_schema_hash()
+        ^ 0x494e_4e55_4501_0000
+        ^ ((NUM_SPARSE as u64) << 20)
+        ^ ((ACC as u64) << 8)
+        ^ ACC_SHIFT as u64
 }
 
 impl Nnue {
@@ -466,10 +477,10 @@ impl Nnue {
             return Some(super::inference::forward_split(&self.head, &self.head_l1, &x, &bytes));
         }
         for (o, &a) in x[DENSE..DENSE + ACC].iter_mut().zip(&acc[us]) {
-            *o = a.clamp(0, QA);
+            *o = (a >> ACC_SHIFT).clamp(0, QA);
         }
         for (o, &a) in x[DENSE + ACC..HEAD_IN].iter_mut().zip(&acc[1 - us]) {
-            *o = a.clamp(0, QA);
+            *o = (a >> ACC_SHIFT).clamp(0, QA);
         }
         Some(super::inference::forward(&self.head, &x[..HEAD_IN]))
     }
