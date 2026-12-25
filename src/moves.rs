@@ -1901,25 +1901,22 @@ pub fn is_square_attacked(
         if occ == 0 || (type_mask & ALL_LEAPER_MASK) == 0 {
             continue;
         }
+        let close = occ & masks::CLOSE_MASKS[local_idx][n];
+        if close == 0 && type_mask & masks::FAR_LEAPERS == 0 {
+            continue;
+        }
 
         // Check each leaper type - only if tile has that type
-        let masks_to_check = [
-            (masks::KNIGHT_MASKS[local_idx][n], KNIGHT_MASK),
-            (masks::KING_MASKS[local_idx][n], KING_MASK),
-            (masks::CAMEL_MASKS[local_idx][n], CAMEL_MASK),
-            (masks::GIRAFFE_MASKS[local_idx][n], GIRAFFE_MASK),
-            (masks::ZEBRA_MASKS[local_idx][n], ZEBRA_MASK),
-            (masks::HAWK_MASKS[local_idx][n], HAWK_MASK),
-            (pawn_masks[local_idx][n], pawn_type_mask),
-        ];
-
-        for (attack_mask, req_type_mask) in masks_to_check {
+        if type_mask & pawn_type_mask != 0 && occ & tile.occ_pawns & pawn_masks[local_idx][n] != 0 {
+            return true;
+        }
+        for (masks, req_type_mask) in masks::LEAPERS {
             // Skip if tile has no pieces of this type (fast O(1) check)
             if (type_mask & req_type_mask) == 0 {
                 continue;
             }
 
-            let candidates = occ & attack_mask;
+            let candidates = occ & masks[local_idx][n];
             if candidates != 0 {
                 let mut bits = candidates;
                 while bits != 0 {

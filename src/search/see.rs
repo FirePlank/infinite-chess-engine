@@ -101,7 +101,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     let mut depth = 1;
     gain[0] = captured_val + promo_gain;
 
-    let mut side = game.turn;
+    let mut side = mover_color;
     let mut occ_val = mover_val;
 
     // 2. Active Attacker Collection
@@ -111,7 +111,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     // Directions for 16-ray lazy discovery
     // 0-3 Ortho, 4-7 Diag, 8-15 Knightrider
     use crate::attacks::*;
-    let ray_dirs: [(i64, i64); 16] = [
+    static RAY_DIRS: [(i64, i64); 16] = [
         (1, 0),
         (-1, 0),
         (0, 1),
@@ -136,10 +136,20 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     let local_idx = crate::tiles::local_index(target_x, target_y);
     use crate::tiles::masks;
 
+    const NEAR_MASK: PieceTypeMask = KNIGHT_MASK
+        | KING_MASK
+        | CAMEL_MASK
+        | GIRAFFE_MASK
+        | ZEBRA_MASK
+        | HAWK_MASK
+        | 1 << PieceType::Pawn as u8;
+
     for (n, maybe_tile) in neighborhood.iter().enumerate() {
         let Some(tile) = maybe_tile else { continue };
         let occ = tile.occ_all;
-        if occ == 0 {
+        let types = tile.type_mask_white | tile.type_mask_black;
+        let close = occ & masks::CLOSE_MASKS[local_idx][n];
+        if types & NEAR_MASK == 0 || close == 0 && types & masks::FAR_LEAPERS == 0 {
             continue;
         }
 
@@ -147,17 +157,11 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
         let nx = tx + (n as i64 % 3) - 1;
         let ny = ty + (n as i64 / 3) - 1;
 
-        let masks_to_check = [
-            (masks::KNIGHT_MASKS[local_idx][n], KNIGHT_MASK),
-            (masks::KING_MASKS[local_idx][n], KING_MASK),
-            (masks::CAMEL_MASKS[local_idx][n], CAMEL_MASK),
-            (masks::GIRAFFE_MASKS[local_idx][n], GIRAFFE_MASK),
-            (masks::ZEBRA_MASKS[local_idx][n], ZEBRA_MASK),
-            (masks::HAWK_MASKS[local_idx][n], HAWK_MASK),
-        ];
-
-        for (attack_mask, req_mask) in masks_to_check {
-            let mut bits = occ & attack_mask;
+        for (masks, req_mask) in masks::LEAPERS {
+            if types & req_mask == 0 {
+                continue;
+            }
+            let mut bits = occ & masks[local_idx][n];
             while bits != 0 {
                 let i = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -292,13 +296,14 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
             slider_first[6] = at(b, &|c| (c, k2 - c));
         }
     }
-    for (r, &(dx, dy)) in ray_dirs.iter().enumerate() {
+    let riders = game.spatial_indices.has_knightrider;
+    let rays = if riders[0] || riders[1] { 16 } else { 8 };
+    for (r, &(dx, dy)) in RAY_DIRS[..rays].iter().enumerate() {
         let mut found_pos: Option<(i64, i64, Piece)> = None;
 
         if r < 8 {
             found_pos = slider_first[r];
-        } else if game.spatial_indices.has_knightrider[0] || game.spatial_indices.has_knightrider[1]
-        {
+        } else {
             // Knightrider Rays. Capped at the same hop count `is_square_attacked`
             // uses, so the exchange and the legality check agree on who attacks.
             let mut k = 1;
@@ -322,9 +327,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                 let behind = if r < 8 {
                     game.spatial_indices
                         .find_first_blocker(m.from.x, m.from.y, dx, dy)
-                } else if game.spatial_indices.has_knightrider[0]
-                    || game.spatial_indices.has_knightrider[1]
-                {
+                } else {
                     let mut nb = None;
                     let mut k = 1;
                     while k <= KNIGHTRIDER_SEE_HOPS {
@@ -337,8 +340,6 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                         k += 1;
                     }
                     nb
-                } else {
-                    None
                 };
                 match behind {
                     Some(b) => b,
@@ -417,7 +418,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
 
             // X-Ray Discovery!
             if let Some(r) = chosen.ray_idx {
-                let (dx, dy) = ray_dirs[r];
+                let (dx, dy) = RAY_DIRS[r];
                 let mut next_blocker: Option<(i64, i64, Piece)> = None;
 
                 if r < 8 {
