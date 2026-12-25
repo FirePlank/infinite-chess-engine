@@ -7,7 +7,8 @@ NAME=$1 VERDICT=$2
 R=$(git rev-parse --show-toplevel); W="$R/../ice-sprt-branch"
 SUMMARY=${3:-"$R/games/sprt/summary_${NAME}_remote.txt"}
 cd "$W"
-git fetch -q origin && git reset -q --hard origin/sprt
+for try in 1 2 3 4 5; do timeout -k 10 60 git fetch -q origin && break; [ $try = 5 ] && exit 1; sleep 10; done
+git reset -q --hard origin/sprt
 C=$(git log --format=%H --grep="^test: $NAME\$" -1)
 [ -n "$C" ] || { echo "no 'test: $NAME' commit on sprt" >&2; exit 1; }
 MSG=$(mktemp); { echo "$VERDICT: $NAME"; echo; [ -f "$SUMMARY" ] && cat "$SUMMARY"; } > "$MSG"
