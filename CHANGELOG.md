@@ -14,6 +14,17 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 
 The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show.
 
+## v8.4.0 (2026-12-25)
+[compare to v8.3.0](https://github.com/FirePlank/infinite-chess-engine/compare/v8.3.0...v8.4.0)
+
+Not measured directly against v8.3.0. Every Elo below is that change's own match against the version just before it, so the figures don't add up.
+
+### Changed
+- The board NNUE is retrained three times: on about twice the positions and on how each game went on (+28.9 +/- 10.6), on the blend it plays in (+22.0 +/- 9.3), and on 1.3M more search positions, mostly from variants with unusual pieces (+6.8 +/- 6.2)
+- The residual net is fine-tuned on the games since October (+17.2 +/- 8.1), then on search positions and the blend (+0.7 +/- 6.1)
+- The NNUE's share of the blend is 64% instead of 50%, less 1.5 points per unusual piece on the board and never under 48% (+5.0 +/- 6.2 for a flat 60%, then +4.8 +/- 6.2)
+- Releases are cut by hand, by pushing a version tag
+
 ## v8.0.0 (2026-10-28)
 Commit: `4ef714c1ed76498e450b995da88ad64ea55f7f60` • [compare to v7.10.0](https://github.com/FirePlank/infinite-chess-engine/compare/4e1aba5eccbb720f901de5a38c35c8717ea20a95...4ef714c1ed76498e450b995da88ad64ea55f7f60)
 
