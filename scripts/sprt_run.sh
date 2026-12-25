@@ -33,16 +33,16 @@ REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner)
 if [ -n "${RUN_ID:-}" ]; then
   ID=$RUN_ID; SHA=$(ghr gh run view "$ID" --json headSha -q .headSha)
 else
-git -C "$R" fetch -q origin
+ghr git -C "$R" fetch -q origin
 if [ ! -d "$W" ]; then
-  if git -C "$R" ls-remote --exit-code --heads origin sprt > /dev/null; then
+  if git -C "$R" show-ref -q --verify refs/remotes/origin/sprt; then
     git -C "$R" worktree add -q -B sprt "$W" origin/sprt
   else
     git -C "$R" worktree add -q -b sprt "$W" "$BASE"
   fi
 fi
 cd "$W"
-git ls-remote --exit-code --heads origin sprt > /dev/null && git reset -q --hard origin/sprt
+! git show-ref -q --verify refs/remotes/origin/sprt || git reset -q --hard origin/sprt
 git merge -q --no-edit -m "merge main into sprt" "$BASE"
 # The branch must be exactly main plus the test config, or results would be skewed.
 if ! git diff --quiet "$BASE" HEAD -- . ':!.github/sprt.json'; then
