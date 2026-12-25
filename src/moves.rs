@@ -2081,33 +2081,32 @@ pub fn is_square_attacked(
         }
     }
 
-    // Walk forward from the real Roses instead of probing the 112 squares one could sit
-    // on; ROSE_REACH turns the spiral walk into a lookup.
-    for &(rose_x, rose_y) in &indices.rose_squares[attacker_idx] {
-        let dx = target.x - rose_x;
-        let dy = target.y - rose_y;
-        if dx.abs() > ROSE_SPAN || dy.abs() > ROSE_SPAN {
-            continue;
-        }
-        let mut reach = ROSE_REACH[(dx + ROSE_SPAN) as usize][(dy + ROSE_SPAN) as usize];
-        while reach != 0 {
-            let bit = reach.trailing_zeros() as usize;
-            reach &= reach - 1;
-            let spiral = &ROSE_SPIRALS[bit / 14][(bit % 14) / 7];
-            let hop = bit % 7;
-            let mut blocked = false;
-            for &(prev_dx, prev_dy) in spiral.iter().take(hop) {
-                if board.is_occupied(rose_x + prev_dx, rose_y + prev_dy) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if !blocked {
-                return true;
-            }
+    // Walk forward from the real Roses instead of probing the 112 squares one could sit on.
+    indices.rose_squares[attacker_idx]
+        .iter()
+        .any(|&(x, y)| rose_reaches(board, x, y, target.x, target.y))
+}
+
+/// Whether a rose on (fx, fy) reaches (tx, ty) along any clear spiral; `ROSE_REACH` turns the
+/// spiral walk into a lookup.
+pub fn rose_reaches(board: &Board, fx: i64, fy: i64, tx: i64, ty: i64) -> bool {
+    let (dx, dy) = (tx.saturating_sub(fx), ty.saturating_sub(fy));
+    if !(-ROSE_SPAN..=ROSE_SPAN).contains(&dx) || !(-ROSE_SPAN..=ROSE_SPAN).contains(&dy) {
+        return false;
+    }
+    let mut reach = ROSE_REACH[(dx + ROSE_SPAN) as usize][(dy + ROSE_SPAN) as usize];
+    while reach != 0 {
+        let bit = reach.trailing_zeros() as usize;
+        reach &= reach - 1;
+        let spiral = &ROSE_SPIRALS[bit / 14][(bit % 14) / 7];
+        if !spiral
+            .iter()
+            .take(bit % 7)
+            .any(|&(px, py)| board.is_occupied(fx + px, fy + py))
+        {
+            return true;
         }
     }
-
     false
 }
 

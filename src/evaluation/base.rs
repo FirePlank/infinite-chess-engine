@@ -151,6 +151,19 @@ pub trait EvaluationTracer {
     fn record_inputs(&mut self, _inputs: &crate::eval_net::EvalNetInputs) {}
     #[inline(always)]
     fn record_pawn_inputs(&mut self, _pawn: &crate::eval_net::PawnNetInputs) {}
+    /// Where to note the pieces that can check `royal`'s first royal, if wanted.
+    fn checkers(&mut self, _royal: PlayerColor) -> Option<&mut Checkers> {
+        None
+    }
+    /// Both ends of one line of a slider, `at` turning an end's coordinate into its square.
+    fn slider_hits(
+        &mut self,
+        _own: PlayerColor,
+        _pt: PieceType,
+        _ends: [crate::moves::LineEnd; 2],
+        _at: impl Fn(i64) -> (i64, i64),
+    ) {
+    }
 }
 
 /// No-op tracer for production use.
@@ -1251,6 +1264,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
+                                                tracer.slider_hits(own, pt, [f, b], |c| (c, y));
                                             }
                                         }
                                         if let Some(l) = idx_sp.cols.get(&x) {
@@ -1261,6 +1275,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, y, f);
                                                 slider_rays.add(own, y, b);
+                                                tracer.slider_hits(own, pt, [f, b], |c| (x, c));
                                             }
                                         }
                                     }
@@ -1273,6 +1288,9 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
+                                                tracer.slider_hits(own, pt, [f, b], |c| {
+                                                    (c, c - (x - y))
+                                                });
                                             }
                                         }
                                         if let Some(l) = idx_sp.diag2.get(&(x + y)) {
@@ -1283,6 +1301,9 @@ fn evaluate_inner_split<T: EvaluationTracer>(
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
+                                                tracer.slider_hits(own, pt, [f, b], |c| {
+                                                    (c, x + y - c)
+                                                });
                                             }
                                         }
                                     }
@@ -2662,6 +2683,11 @@ pub fn evaluate_king_safety_traced<T: EvaluationTracer>(
             ring,
             white_royals.len() > 1,
             pieces,
+            if i == 0 {
+                tracer.checkers(PlayerColor::White)
+            } else {
+                None
+            },
         ) / share_count(white_royals, &wk);
     }
     for (i, &bk) in black_royals.iter().enumerate() {
@@ -2680,6 +2706,11 @@ pub fn evaluate_king_safety_traced<T: EvaluationTracer>(
             ring,
             black_royals.len() > 1,
             pieces,
+            if i == 0 {
+                tracer.checkers(PlayerColor::Black)
+            } else {
+                None
+            },
         ) / share_count(black_royals, &bk);
     }
 
@@ -3285,15 +3316,20 @@ fn evaluate_leaper_positioning(
     bonus
 }
 
+/// Pieces that can check a royal next move, and whether any of their check squares is safe.
+pub(crate) type Checkers = SmallVec<[(Piece, bool); 16]>;
+
 /// Danger units for the safe checks the enemy has next move, after Stockfish's SafeCheck.
 /// A check square is where an enemy piece's line crosses a king ray, so the cost scales
-/// with enemy pieces rather than with the squares of an unbounded ray.
+/// with enemy pieces rather than with the squares of an unbounded ray. `checkers` also
+/// gets every piece with a check.
 fn safe_check_units(
     game: &GameState,
     king: &Coordinate,
     us: PlayerColor,
     king_rays: &KingRays,
     pieces: &[(i64, i64, Piece)],
+    checkers: Option<&mut Checkers>,
 ) -> i32 {
     use crate::attacks::{
         CAMEL_MASK, CAMEL_OFFSETS, DIAG_MASK, GIRAFFE_MASK, GIRAFFE_OFFSETS, HAWK_MASK,
@@ -3328,7 +3364,6 @@ fn safe_check_units(
     ];
     const ANY_LEAPER_MASK: crate::attacks::PieceTypeMask =
         KNIGHT_MASK | CAMEL_MASK | GIRAFFE_MASK | ZEBRA_MASK | HAWK_MASK;
-    type Squares = arrayvec::ArrayVec<(i64, i64), 32>;
 
     let them = us.opponent();
     let (kx, ky) = (king.x, king.y);
@@ -3400,14 +3435,24 @@ fn safe_check_units(
             && !crate::moves::is_square_attacked(&game.board, &Coordinate::new(sx, sy), us, idx)
     };
 
-    // Slider candidates are collected unfiltered by safety: only 0/1/2+ safe squares per
-    // set matter, so the attack scans run lazily below and stop at two.
-    type Cands = smallvec::SmallVec<[(i64, i64); 32]>;
-    let mut knight = Squares::new();
-    let (mut bishop, mut rook, mut queen) = (Cands::new(), Cands::new(), Cands::new());
+    // Check squares are collected unfiltered by safety: only 0/1/2+ safe squares per set
+    // matter, so the attack scans run lazily below and stop at two.
+    const LEAP: u8 = 0;
+    const BISHOP: u8 = 1;
+    const ROOK: u8 = 2;
+    const QUEEN: u8 = 3;
+    /// (set, piece, square), each square once per piece.
+    type Check = (u8, u16, (i64, i64));
+    let mut found: SmallVec<[Check; 32]> = SmallVec::new();
+    let mut add = |set: u8, piece: usize, sq: (i64, i64)| {
+        let own = found.iter().rev().take_while(|f| f.1 == piece as u16);
+        if !own.clone().any(|f| f.0 == set && f.2 == sq) {
+            found.push((set, piece as u16, sq));
+        }
+    };
     let (ka, kb) = (kx - ky, kx + ky);
 
-    for &(px, py, piece) in pieces {
+    for (n, &(px, py, piece)) in pieces.iter().enumerate() {
         if piece.color() != them {
             continue;
         }
@@ -3443,29 +3488,20 @@ fn safe_check_units(
                     cands.push((kx, pb - kx));
                 }
             }
-            let set = if ortho && diag {
-                &mut queen
-            } else if ortho {
-                &mut rook
-            } else {
-                &mut bishop
+            let set = match (ortho, diag) {
+                (true, true) => QUEEN,
+                (true, false) => ROOK,
+                _ => BISHOP,
             };
             for &(sx, sy) in cands.iter() {
                 if (sx, sy) != (px, py)
                     && (sx, sy) != (kx, ky)
                     && king_sees(sx, sy)
-                    && !set.contains(&(sx, sy))
                     && reaches(pt, px, py, sx, sy)
                 {
-                    set.push((sx, sy));
+                    add(set, n, (sx, sy));
                 }
             }
-        }
-
-        // The knight set only counts as 0, 1 or 2+ and no retain reads it, so a
-        // third square changes nothing and its attack scans can be skipped.
-        if knight.len() >= 2 {
-            continue;
         }
 
         // A knightrider checks from where one of the king's knight lines crosses one of
@@ -3491,19 +3527,17 @@ fn safe_check_units(
                     }
                     let (t, u) = (tn / det, un / det);
                     let (sx, sy) = (kx + t * v.0, ky + t * v.1);
-                    if t == 0 || u == 0 || t.abs() > 8 || u.abs() > 8 || knight.is_full() {
+                    if t == 0 || u == 0 || t.abs() > 8 || u.abs() > 8 {
                         continue;
                     }
-                    if !knight.contains(&(sx, sy))
-                        && game
-                            .board
-                            .get_piece(sx, sy)
-                            .is_none_or(|p| p.color() != them)
+                    if game
+                        .board
+                        .get_piece(sx, sy)
+                        .is_none_or(|p| p.color() != them)
                         && clear(kx, ky, v, t)
                         && clear(px, py, w, u)
-                        && safe(sx, sy)
                     {
-                        knight.push((sx, sy));
+                        add(LEAP, n, (sx, sy));
                     }
                 }
             }
@@ -3523,9 +3557,6 @@ fn safe_check_units(
                 continue;
             }
             for &(ox, oy) in offsets {
-                if knight.len() >= 2 {
-                    break;
-                }
                 let (sx, sy) = (kx + ox, ky + oy);
                 let (ddx, ddy) = ((sx - px).abs(), (sy - py).abs());
                 let leaps_there = steps.contains(&(ddx, ddy))
@@ -3533,12 +3564,8 @@ fn safe_check_units(
                         .board
                         .get_piece(sx, sy)
                         .is_none_or(|p| p.color() != them);
-                if !knight.is_full()
-                    && !knight.contains(&(sx, sy))
-                    && (leaps_there || reaches(pt, px, py, sx, sy))
-                    && safe(sx, sy)
-                {
-                    knight.push((sx, sy));
+                if leaps_there || reaches(pt, px, py, sx, sy) {
+                    add(LEAP, n, (sx, sy));
                 }
             }
         }
@@ -3557,30 +3584,37 @@ fn safe_check_units(
         memo.push((sq, v));
         v
     };
-    let mut count2 = |set: &Cands, keep: &dyn Fn(&(i64, i64)) -> bool| -> usize {
-        let mut n = 0;
-        for s in set.iter() {
-            if keep(s) && is_safe(*s) {
-                n += 1;
-                if n == 2 {
-                    break;
+    let has = |set: u8, sq: (i64, i64)| found.iter().any(|f| f.0 == set && f.2 == sq);
+    let mut count2 = |set: u8, keep: &dyn Fn((i64, i64)) -> bool| -> usize {
+        let mut first = None;
+        for f in found.iter().filter(|f| f.0 == set) {
+            if first != Some(f.2) && keep(f.2) && is_safe(f.2) {
+                if first.is_some() {
+                    return 2;
                 }
+                first = Some(f.2);
             }
         }
-        n
+        usize::from(first.is_some())
     };
-    let n_rook = count2(&rook, &|_| true);
-    let n_queen = count2(&queen, &|s| !rook.contains(s));
-    let queen_kept = |s: &(i64, i64)| queen.contains(s) && !rook.contains(s);
+    let n_leap = count2(LEAP, &|_| true);
+    let n_rook = count2(ROOK, &|_| true);
+    let n_queen = count2(QUEEN, &|s| !has(ROOK, s));
     // A bishop square is dropped only if it is a counted (safe) queen square; is_safe
     // is then already true for it, so testing membership alone is exact.
-    let n_bishop = count2(&bishop, &|s| !queen_kept(s));
+    let n_bishop = count2(BISHOP, &|s| !has(QUEEN, s) || has(ROOK, s));
+    if let Some(out) = checkers {
+        for own in found.chunk_by(|a, b| a.1 == b.1) {
+            let safe = own.iter().any(|f| is_safe(f.2));
+            out.push((pieces[own[0].1 as usize].2, safe));
+        }
+    }
     let units = |n: usize, u: [i32; 2]| match n {
         0 => 0,
         1 => u[0],
         _ => u[1],
     };
-    units(knight.len(), UNITS[0])
+    units(n_leap, UNITS[0])
         + units(n_bishop, UNITS[1])
         + units(n_rook, UNITS[2])
         + units(n_queen, UNITS[3])
@@ -3599,6 +3633,7 @@ pub(crate) fn evaluate_king_shelter(
     has_ring_cover: bool,
     multi_royal: bool,
     pieces: &[(i64, i64, Piece)],
+    checkers: Option<&mut Checkers>,
 ) -> i32 {
     let taper =
         |mg: i32, eg: i32| -> i32 { ((mg * phase) + (eg * (MAX_PHASE - phase))) / MAX_PHASE };
@@ -3830,7 +3865,7 @@ pub(crate) fn evaluate_king_shelter(
     let mut total_danger = total_ray_penalty
         + tied_defender_penalty
         + pin_penalty.min(pin_opportunity_cap())
-        + safe_check_units(game, king, color, check_rays, pieces);
+        + safe_check_units(game, king, color, check_rays, pieces, checkers);
     if !has_enemy_queen_possible {
         total_danger = total_danger * 70 / 100;
     }
@@ -5106,7 +5141,7 @@ mod tests {
         let rays =
             king_rays_from_indices(&game.spatial_indices, king.x, king.y, PlayerColor::White).0;
         let pieces: Vec<_> = game.board.iter().collect();
-        safe_check_units(&game, &king, PlayerColor::White, &rays, &pieces)
+        safe_check_units(&game, &king, PlayerColor::White, &rays, &pieces, None)
     }
 
     /// A pawn whose promotion square holds an obstacle can never push onto it, however

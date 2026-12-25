@@ -1059,6 +1059,7 @@ pub fn evaluate_traced<S: VariantSink>(game: &GameState, sink: &mut S) -> i32 {
                                     ring,
                                     royals[side].len() > 1,
                                     heavy_pieces,
+                                    None,
                                 );
                             }
                             pair(cp(shelter[0]), cp(shelter[1]));
