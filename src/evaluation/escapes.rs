@@ -9,7 +9,13 @@ use crate::moves::{Move, get_coord_bounds};
 use crate::search::see_ge;
 use crate::tiles::{Tile, local_coord};
 use smallvec::SmallVec;
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
+
+thread_local! {
+    /// The checks the side to move has in the position evaluated last, by pieces (not pawns)
+    /// that move to where they check from, safe or not.
+    pub static CHECKS: RefCell<Vec<Move>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Squares next to a royal that it may step to.
 pub struct Escapes {
