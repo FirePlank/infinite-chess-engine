@@ -62,7 +62,20 @@ static HASH_OUT: std::sync::OnceLock<Mutex<BufWriter<File>>> = std::sync::OnceLo
 static REL: std::sync::OnceLock<RelSink> = std::sync::OnceLock::new();
 /// `--nnue-out`: fixed records (`.rec`) and their sparse features (`.sp`), written together.
 type NnueSink = Mutex<(BufWriter<File>, BufWriter<File>, u64)>;
+static NO_LABEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NN: std::sync::OnceLock<NnueSink> = std::sync::OnceLock::new();
+
+mod att_rows {
+    use super::{BufWriter, FeatureCollector, File, Mutex};
+    include!("att_rows.rs.inc");
+    pub fn open(p: &std::path::Path) {
+        let o = |e: &str| BufWriter::with_capacity(1 << 20, File::create(p.with_extension(e)).unwrap());
+        let _ = ATT_OUT.set(Mutex::new((o("att"), o("atn"), o("pos"))));
+    }
+    pub fn out() -> Option<&'static Mutex<(BufWriter<File>, BufWriter<File>, BufWriter<File>)>> {
+        ATT_OUT.get()
+    }
+}
 
 /// One `--nnue-out` record: the Stage-A inputs (side to move first), the engine's pre-blend
 /// static eval, teacher and result for the side to move, then both views' sparse features.
@@ -121,7 +134,18 @@ fn write_nnue(
     let nn = nnue::NNUE.as_ref().and_then(|n| n.evaluate(pos, fc)).unwrap_or(0);
     rec.extend_from_slice(&(nn.clamp(-32767, 32767) as i16).to_le_bytes());
     let spb: Vec<u8> = sp.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let rel = att_rows::out().map(|_| att_rows::relation_rows(pos));
     let mut g = sink.lock().unwrap();
+    if let (Some(rel), Some(o)) = (rel, att_rows::out()) {
+        let mut o = o.lock().unwrap();
+        o.2.write_all(&att_rows::board_bytes(pos)).unwrap();
+        for r in &rel {
+            for f in r {
+                o.0.write_all(&f.to_le_bytes()).unwrap();
+            }
+            o.1.write_all(&(r.len() as u16).to_le_bytes()).unwrap();
+        }
+    }
     g.0.write_all(&rec).unwrap();
     g.1.write_all(&spb).unwrap();
     g.2 += 1;
@@ -147,6 +171,7 @@ struct Cfg<'a> {
     max_abs_cp: i32,
     quiet_tolerance: i32,
     perturb: usize,
+    leaves: usize,
     relabel_depth: usize,
     relabel_ms: u64,
     key_columns: usize,
@@ -280,6 +305,22 @@ struct Cli {
     /// (needs --relabel-depth, since recorded evals no longer apply).
     #[arg(long, default_value_t = 0)]
     perturb: usize,
+    /// Export positions quiescence evaluated in a search from each sampled game position
+    /// instead of the position itself, this many per search, each labelled by its own search
+    /// (needs --relabel-depth; --nodes bounds every search).
+    #[arg(long, default_value_t = 0)]
+    leaves: usize,
+    #[arg(long, default_value_t = 0)]
+    nodes: u64,
+    /// Also write relation rows (`.att` u16 rows, `.atn` two counts per record).
+    #[arg(long)]
+    att: bool,
+    /// Only turn PREFIX.pos into the relation rows PREFIX.rl/.rln.
+    #[arg(long)]
+    rows: Option<PathBuf>,
+    /// With --leaves: skip the label search (teacher 0), to rebuild the leaves of an earlier run.
+    #[arg(long)]
+    no_label: bool,
     /// Continue an interrupted export: reopen `--out`, restore the record count and
     /// game-id counter from `<out>.progress`, and skip archive files already done.
     #[arg(long, default_value_t = false)]
@@ -712,13 +753,62 @@ fn consider(
         {
             return;
         }
+        if c.leaves > 0 {
+            for pos in leaves_of(&pos, c, ((game_id as u64) << 20) | ply as u64) {
+                emit(c, seen, out, hashes, acc, game, pos, mirror, ply, game_id, vid);
+            }
+        } else {
+            emit(c, seen, out, hashes, acc, game, pos, mirror, ply, game_id, vid);
+        }
+    }
+}
+
+/// Positions quiescence evaluated in a search from `root`, a random `c.leaves` of them.
+fn leaves_of(root: &GameState, c: &Cfg, seed: u64) -> Vec<GameState> {
+    use apeiron::search::LEAVES;
+    LEAVES.with_borrow_mut(|l| {
+        *l = Default::default();
+        l.cap = c.leaves;
+        l.rng = splitmix(seed) | 1;
+    });
+    let _ = apeiron::search::get_best_move(&mut root.clone(), 64, c.relabel_ms as u128, true, false);
+    LEAVES.with_borrow_mut(|l| {
+        l.cap = 0;
+        std::mem::take(&mut l.got)
+    })
+}
+
+/// Writes `pos` (the position before `ply`'s move, or one its search evaluated).
+#[allow(clippy::too_many_arguments)]
+fn emit(
+    c: &Cfg,
+    seen: &[Mutex<HashSet<u64>>],
+    out: &mut Vec<u8>,
+    hashes: &mut Vec<u8>,
+    acc: &mut Acc,
+    game: &Game,
+    pos: GameState,
+    mirror: Option<&(GameState, i64)>,
+    ply: usize,
+    game_id: u32,
+    vid: u8,
+) {
+    {
+        if c.leaves > 0
+            && (pos.is_in_check() || insufficient_material::evaluate_insufficient_material(&pos))
+        {
+            return;
+        }
         // Positions where the engine skips the net are never trained on.
         if pos.eval_kind != c.kind || base::net_off(&pos) {
             return;
         }
         let mut teacher = game.teacher[ply].unwrap();
         let mut source = game.source;
-        if c.relabel_depth > 0 {
+        if c.leaves > 0 && NO_LABEL.load(Ordering::Relaxed) {
+            teacher = 0;
+            source = 2;
+        } else if c.relabel_depth > 0 {
             let mut gs = pos.clone();
             let Some((bm, score, _)) = apeiron::search::get_best_move(
                 &mut gs,
@@ -731,7 +821,7 @@ fn consider(
             };
             // Same quiet definition as data_gen: the chosen move must not capture
             // or promote, and the score must be a real evaluation.
-            if score.abs() >= MATE_FLOOR
+            if (score.abs() >= MATE_FLOOR && c.leaves == 0)
                 || bm.promotion.is_some()
                 || pos.board.get_piece(bm.to.x, bm.to.y).is_some()
             {
@@ -742,7 +832,8 @@ fn consider(
             } else {
                 score
             };
-            source = SOURCE_TEXEL;
+            // (A leaf has no game result: the trainer takes source 2 as score only.)
+            source = if c.leaves > 0 { 2 } else { SOURCE_TEXEL };
         }
         let mut fc = FeatureCollector::default();
         let mut vf = VariantFeatures::default();
@@ -901,6 +992,7 @@ fn replay(
         max_abs_cp: cli.max_abs_cp,
         quiet_tolerance: cli.quiet_tolerance,
         perturb: cli.perturb,
+        leaves: cli.leaves,
         relabel_depth: cli.relabel_depth,
         relabel_ms: cli.relabel_ms,
         key_columns: cli.key_columns,
@@ -918,6 +1010,7 @@ fn replay(
             max_abs_cp: cli.max_abs_cp,
             quiet_tolerance: cli.rel_quiet_tolerance,
             perturb: 0,
+            leaves: 0,
             relabel_depth: 0,
             relabel_ms: 0,
             key_columns: cli.key_columns,
@@ -1441,9 +1534,15 @@ fn group_by_variant(games: Vec<Game>) -> Vec<Vec<Game>> {
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(p) = &cli.rows {
+        return att_rows::rows_of(p, cli.threads.max(1));
+    }
     if let Some(p) = &cli.nnue_out {
         let open = |ext: &str| BufWriter::new(File::create(p.with_extension(ext)).unwrap());
         let _ = NN.set(Mutex::new((open("rec"), open("sp"), 0)));
+        if cli.att {
+            att_rows::open(p);
+        }
         use apeiron::eval_net::nnue;
         std::fs::write(
             p.with_extension("meta"),
@@ -1460,6 +1559,9 @@ fn main() {
         .unwrap();
     }
     HASH_COUNTS.store(cli.hash_counts, Ordering::Relaxed);
+    assert!(cli.leaves == 0 || (cli.relabel_depth > 0 && !cli.mirror));
+    apeiron::search::set_node_limit(cli.nodes);
+    NO_LABEL.store(cli.no_label, Ordering::Relaxed);
     let layout = variant_layout(target_kind(&cli.eval_kind))
         .filter(|_| !cli.generic_features)
         .map_or((NUM_FEATURES, schema_hash()), |l| {
@@ -1760,6 +1862,12 @@ fn main() {
         g.0.flush().unwrap();
         g.1.flush().unwrap();
         eprintln!("nnue: {} records", g.2);
+        if let Some(o) = att_rows::out() {
+            let mut o = o.lock().unwrap();
+            o.0.flush().unwrap();
+            o.1.flush().unwrap();
+            o.2.flush().unwrap();
+        }
     }
     // Patch the record count into the header.
     let kept = stats.kept.load(Ordering::Relaxed);

@@ -60,8 +60,8 @@ jobs:
 
       - name: Build data_gen
         run: |
-          cargo build --release --features data_gen --bin data_gen
-          mkdir -p bins && cp target/release/data_gen bins/
+          cargo build --release --features data_gen --bin export_eval_features
+          mkdir -p bins && cp target/release/export_eval_features bins/
 
       - uses: actions/upload-artifact@v7
         with:
@@ -78,28 +78,25 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.setup.outputs.shards) }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: gen-bin
           path: bins
 
-      - name: Generate shard
+      - name: Label shard
         run: |
-          chmod +x bins/data_gen
-          # A distinct seed per shard (and apart from local runs) so no two shards replay
-          # the same games; `timeout` ends the shard before the job limit, and data_gen
-          # flushes each finished game, so a cut-short shard keeps everything it played.
-          seed=$(( ${{ needs.setup.outputs.seed }} * 1000 + ${{ matrix.shard }} ))
-          timeout "${{ needs.setup.outputs.minutes }}m" ./bins/data_gen \
-            --games "${{ needs.setup.outputs.per_shard }}" --depth 64 \
-            --nodes "${{ needs.setup.outputs.nodes }}" --max-move-ms 30000 \
-            --variants "${{ needs.setup.outputs.variants }}" --threads "$(nproc)" \
-            --seed "$seed" --out "shard_${{ matrix.shard }}.jsonl" | tail -5 || true
-          echo "games: $(wc -l < shard_${{ matrix.shard }}.jsonl)"
+          chmod +x bins/export_eval_features
+          k=${{ matrix.shard }}; mkdir -p in out
+          gzip -dc leafin/games_leaf${k}_remote.json.gz > in/games_leaf${k}_remote.json
+          timeout 90m ./bins/export_eval_features --threads "$(nproc)" --sprt-dir in --sprt-sample 0.12 --att \
+            --leaves 10 --nodes 32000 --relabel-depth 64 --relabel-ms 60000 --quiet-tolerance 1000000 --nnue-only \
+            --out bin.tmp --nnue-out "out/leaf_$k" | tail -25
+          rm -f out/*.att out/*.atn
+          ls -la out
 
-      - if: always()
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: shard-${{ matrix.shard }}
-          path: shard_${{ matrix.shard }}.jsonl
+          path: out/
           retention-days: 7
