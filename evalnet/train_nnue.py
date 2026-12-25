@@ -28,11 +28,15 @@ import torch.nn as nn
 from train_eval_net import EvalNet, fake_quant, IN_SCALE, OUT_SCALE
 
 QA = 64.0
+# The rows are summed in steps this many times finer than the head reads them in (the engine's
+# 1 << ACC_SHIFT); the exported biases hold half a step of the head's, so that its shift rounds.
+FINER = 4
+QW = QA * FINER
 # Output buckets: the last non-pawn count each head 0..6 covers (src/eval_net/nnue.rs BUCKET_EDGES).
 BUCKET_EDGES = np.array([6, 8, 11, 14, 17, 21, 26])
 NT, AXIS2, PAWN_T = 20, 225, 19
 STANDALONE_TAG = 0x0053_4100_0000_0000
-FT_WMAX = 1.5  # |ft weight| <= 96 in i16: 300 features cannot overflow an i16 lane
+FT_WMAX = 96 / QW  # |ft weight| <= 96 in i16: 300 features cannot overflow an i16 lane
 S1 = S2 = 6
 
 
@@ -185,8 +189,10 @@ class Nnue(nn.Module):
     def forward(self, x, flat, bag_off, batch, bucket):
         w, b = self.ft, self.ft_b
         if self.qat:
-            w, b = fake_quant(w, QA), fake_quant(b, QA)
+            w, b = fake_quant(w, QW), fake_quant(b, QW)
         a = nn.functional.embedding_bag(flat, w, bag_off, mode="sum") + b
+        if self.qat:
+            a = fake_quant(a + 0.5 / QA, QA, torch.floor)  # halves go up, as in the engine
         a = torch.clamp(a, 0.0, 1.0).view(batch, 2 * self.acc)
         inp = torch.cat([x, a], dim=1)
         if len(self.heads) == 1:
@@ -244,8 +250,8 @@ def evaluate(model, d, ids, lam, k, batch=32768):
 def export(model, meta, path):
     """Writes AINNUE01 for one head, else AINNUE02: the bucket count after the layout, then
     every head's AEVNET01 block in bucket order."""
-    ft = np.clip(np.round(model.ft.detach().cpu().numpy() * QA), -32767, 32767).astype("<i2")
-    fb = np.clip(np.round(model.ft_b.detach().cpu().numpy() * QA), -32767, 32767).astype("<i2")
+    ft = np.clip(np.round(model.ft.detach().cpu().numpy() * QW), -32767, 32767).astype("<i2")
+    fb = np.clip(np.round(model.ft_b.detach().cpu().numpy() * QW) + FINER // 2, -32767, 32767).astype("<i2")
     q8 = lambda w, s: np.clip(np.round(w * s), -127, 127).astype(np.int8)
     heads = []
     for h in model.heads:
@@ -319,7 +325,7 @@ def int_forward(net, d, ids, acc):
     ft = torch.from_numpy(net["ft_w"].astype(np.int64)).to(x.device)
     fb = torch.from_numpy(net["ft_b"].astype(np.int64)).to(x.device)
     a = nn.functional.embedding_bag(flat, ft.double(), bag, mode="sum").round().long() + fb
-    a = a.clamp(0, int(QA)).view(len(ids), 2 * acc)
+    a = (a // FINER).clamp(0, int(QA)).view(len(ids), 2 * acc)
     xin = torch.cat([x, a], 1).cpu().numpy()
     bk = bk.cpu().numpy() if len(net["heads"]) > 1 else np.zeros(len(ids), np.int64)
     out = np.zeros(len(ids), np.int32)
@@ -356,6 +362,7 @@ def main():
     ap.add_argument("--fast-from", type=int, help="sparse features from this one on learn --fast times as fast (new ones, on top of a trained net)")
     ap.add_argument("--fast", type=float, default=8.0)
     ap.add_argument("--wd", type=float, default=0.0, help="AdamW weight decay")
+    ap.add_argument("--row-decay", type=float, default=3.0, help="AdamW weight decay of the sparse rows (0 overfits, 20 is too much)")
     ap.add_argument("--val-mod", type=int, default=20, help="games with id %% val-mod == 0 validate")
     ap.add_argument("--max-records", type=int, default=0)
     ap.add_argument("--sample", type=float, default=1.0, help="fraction of games kept from each set")
@@ -420,7 +427,9 @@ def main():
     model = Nnue(meta["num_sparse"], meta["acc"], meta["dense"], args.h1, args.h2, args.buckets).to(dev)
     if args.init:
         model.load_state_dict(torch.load(args.init)["state_dict"])
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    rest = [p for p in model.parameters() if p is not model.ft]
+    opt = torch.optim.AdamW([{"params": rest}, {"params": [model.ft], "weight_decay": args.row_decay}],
+                            lr=args.lr, weight_decay=args.wd)
     steps = args.epochs * math.ceil(len(train_ids) / args.batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=steps, pct_start=0.05)
     names = ("engine", "nnue", "blend25", "blend50", "blend75", "engine*0.75", "engine*0.5", "exported50")
