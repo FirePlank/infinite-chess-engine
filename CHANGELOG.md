@@ -12,7 +12,53 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 - **some tens of Elo** → minor bump
 - **fixes and small gains** → patch bump
 
-The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show.
+The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` on have not been played head to head yet, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
+
+## v8.4.0 (2026-12-25)
+Commit: `e6d3d5c26f99c84242092d862a3f1943c61ea56a` • [compare to v8.3.0](https://github.com/FirePlank/infinite-chess-engine/compare/c8c0b544e59a547c907a5122b1146a2cec49477c...e6d3d5c26f99c84242092d862a3f1943c61ea56a)
+
+### Changed
+- The board NNUE is retrained three times: on about twice the positions and on how each game went on (+28.9 +/- 10.6), on the blend it plays in (+22.0 +/- 9.3), and on 1.3M more search positions, mostly from variants with unusual pieces (+6.8 +/- 6.2)
+- The residual net is fine-tuned on the games since October (+17.2 +/- 8.1), then on search positions and the blend (+0.7 +/- 6.1)
+- The NNUE's share of the blend is 64% instead of 50%, less 1.5 points per unusual piece on the board and never under 48% (+5.0 +/- 6.2 for a flat 60%, then +4.8 +/- 6.2)
+- Releases are cut by hand, by pushing a version tag
+
+## v8.3.0 (2026-12-22)
+Commit: `c8c0b544e59a547c907a5122b1146a2cec49477c` • [compare to v8.2.0](https://github.com/FirePlank/infinite-chess-engine/compare/5b4a6077ce2b5b1d8892ef61a2b7d5f3a3158f5c...c8c0b544e59a547c907a5122b1146a2cec49477c)
+
+### Added
+- The NNUE also trains on positions from inside the search: 1.12M that quiescence evaluated, labelled by 8k-node searches (+12.4 +/- 6.6), then 2.07M more from other games (+11.4 +/- 5.8)
+
+### Changed
+- A node without a TT move is searched 2-3 plies shallower, and its stored fail-low is now accepted at that depth on a repeat visit; it never was before (+10.5 +/- 9.6)
+- The first layer of the NNUE head multiplies bytes instead of 16-bit words on x86, and a move updates each piece line it touches in one pass: 1.2% more nodes per second natively and 0.6% in wasm, with the same search
+
+## v8.2.0 (2026-12-21)
+Commit: `5b4a6077ce2b5b1d8892ef61a2b7d5f3a3158f5c` • [compare to v8.1.0](https://github.com/FirePlank/infinite-chess-engine/compare/e93f55e91ab4874dae79b3d297401565c68a0631...5b4a6077ce2b5b1d8892ef61a2b7d5f3a3158f5c)
+
+### Added
+- The NNUE reads each pawn's distance to promotion together with its file offset from each side's first royal, 240 more features (+4.1 +/- 5.7)
+
+### Changed
+- The NNUE is fine-tuned on 2.26M new self-play positions (+22.4 +/- 7.3)
+- The residual net is fine-tuned on 6.9M positions from the games played since the NNUE arrived (+8.9 +/- 5.3)
+- A move that uncovers a slider's attack on the enemy king counts as a check in pruning, reductions and the check extension
+- Skill level 1 plays like a beginner: it may leave a piece en prise and picks loosely among near-equal moves. Level 7 weighs two candidates instead of four, which puts it closer to level 8
+- Knightrider and slider check squares divide by constants, about 2% faster in Scattered Leapers and CoaIP_NO, with the same search
+
+### Fixed
+- An interrupted re-search at the root dropped a move that had just failed high, a proven loss could pin the shorter line, and the exclusion search overwrote the record of captured pieces (+5.0 +/- 10.9, together with the discovered checks)
+
+## v8.1.0 (2026-10-30)
+Commit: `e93f55e91ab4874dae79b3d297401565c68a0631` • [compare to v8.0.0](https://github.com/FirePlank/infinite-chess-engine/compare/4ef714c1ed76498e450b995da88ad64ea55f7f60...e93f55e91ab4874dae79b3d297401565c68a0631)
+
+### Changed
+- The NNUE is retrained on fresh self-play games of the current engine: twice from the full recipe (+26.6 +/- 9.5 and +6.3 +/- 5.6), then fine-tuned twice, first with some of the older games (+0.6 +/- 5.5), then without them (+6.9 +/- 5.3)
+- Skill levels 1-7 differ in what they know and how far they calculate, instead of sampling random blunders, so a level no longer drops its queen or skips a recapture by chance. Levels 1-6 are 50 to 140 Elo stronger than before, level 7 is about even and level 8 is unchanged
+- Reported scores follow Stockfish's scale: +1.00 is a position where the engine, playing itself, wins half its games. The scale is estimated for each position. Chess, Pawn Horde and Obstocean keep the internal score, mates are unchanged, and analysis lines also carry the internal score as `rawCp`
+
+### Fixed
+- Levels 1-7 could return no move at all when only one was legal
 
 ## v8.0.0 (2026-10-28)
 Commit: `4ef714c1ed76498e450b995da88ad64ea55f7f60` • [compare to v7.10.0](https://github.com/FirePlank/infinite-chess-engine/compare/4e1aba5eccbb720f901de5a38c35c8717ea20a95...4ef714c1ed76498e450b995da88ad64ea55f7f60)
