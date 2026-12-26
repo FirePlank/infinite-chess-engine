@@ -777,7 +777,8 @@ impl Engine {
         // Multiply by originalTimeAdjust to prevent overspending
         let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
             .min(0.213035 * remaining_ms as f64 / time_left))
-            * original_time_adjust;
+            * original_time_adjust
+            * 0.94;
 
         // maxScale: multiplier from optimum to maximum
         // Stockfish caps the whole sum, not just the constant.
