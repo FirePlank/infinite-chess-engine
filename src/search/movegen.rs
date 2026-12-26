@@ -9,7 +9,7 @@ use crate::game::GameState;
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures, get_quiet_moves_into};
 
 /// Good quiet threshold
-const GOOD_QUIET_THRESHOLD: i32 = -14000;
+use super::params::{t_good_quiet, t_ord_check, t_ord_cont, t_ord_low, t_ord_main, t_ord_pawn, t_ord_threat};
 
 /// Depth-staged tight generation: at remaining depth <= this, quiet slider
 /// candidates are capped per ray (short-range + king-aligned always survive).
@@ -706,7 +706,7 @@ impl StagedMoveGen {
         // quiet: full-width searching it costs ~20% nodes, and returning here also
         // skips the attack scan below for a move that almost never attacks anything.
         if crate::moves::is_far_escape_move(m) {
-            return (GOOD_QUIET_THRESHOLD - 1, None);
+            return (t_good_quiet() - 1, None);
         }
 
         // Countermove bonus
@@ -740,13 +740,13 @@ impl StagedMoveGen {
                     .get_unchecked(side)
                     .get_unchecked(pt_idx)
                     .get_unchecked(idx);
-                score += 2 * val;
+                score += val * t_ord_main() / 64;
             }
         }
 
         // Pawn history: 2 * pawnHistory[pawn_hash % SIZE][piece][to]
         let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
-        score += 2 * searcher.pawn_hist(ph_idx, pt_idx, idx);
+        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * t_ord_pawn() / 64;
 
         // Continuation history - Optimized using pre-calculated indices
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
@@ -758,12 +758,12 @@ impl StagedMoveGen {
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
             let val = searcher.cont_history[slot][prev_cap][prev_ic][prev_piece][prev_to_h]
                 [cur_from_hash][cur_to_hash] as i32;
-            score += (val * CONT_WEIGHTS[idx]) / 1024;
+            score += (val * CONT_WEIGHTS[idx]) / 1024 * t_ord_cont() / 64;
         }
 
         let gives_check = Self::move_gives_check_fast(game, m);
         if gives_check && super::see_ge(game, m, -75) {
-            score += 16384;
+            score += t_ord_check();
         }
 
         if self.ply < LOW_PLY_HISTORY_SIZE {
@@ -771,7 +771,7 @@ impl StagedMoveGen {
             unsafe {
                 if let Some(row) = searcher.low_ply_history.get(self.ply) {
                     let val = *row.get_unchecked(move_hash);
-                    score += 8 * val / (1 + self.ply as i32);
+                    score += val * t_ord_low() / 8 / (1 + self.ply as i32);
                 }
             }
         }
@@ -831,7 +831,7 @@ impl StagedMoveGen {
                 }
             };
             if best_vv > 0 {
-                let mut q = best_vv * 6;
+                let mut q = best_vv * t_ord_threat() / 8;
                 // Undefended victim: no piece of the victim's color covers its square.
                 if let Some(sq) = best_sq
                     && !self.square_attacked_memo(game, &sq, &self.memo_victim, m.piece.color())
@@ -1420,7 +1420,7 @@ impl StagedMoveGen {
                     }
 
                     while self.cur < self.end_generated {
-                        if self.moves[self.cur].score > GOOD_QUIET_THRESHOLD {
+                        if self.moves[self.cur].score > t_good_quiet() {
                             let sm = self.moves[self.cur];
                             self.cur += 1;
                             self.cached_gives_check = sm.gives_check;

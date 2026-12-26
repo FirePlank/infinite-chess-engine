@@ -100,11 +100,23 @@ macro_rules! search_params {
 
             $(#[$meta])*
             #[cfg(not(any(feature = "param_tuning", feature = "search_tuning")))]
-            #[inline]
-            pub const fn $name() -> $ty {
-                $default
+            #[inline(always)]
+            pub fn $name() -> $ty {
+                cells::$name.load(std::sync::atomic::Ordering::Relaxed) as $ty
             }
         )*
+
+        #[allow(non_upper_case_globals)]
+        mod cells {
+            $(pub static $name: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new($default as i32);)*
+        }
+
+        fn cell(name: &str) -> &'static std::sync::atomic::AtomicI32 {
+            match name {
+                $(stringify!($name) => &cells::$name,)*
+                _ => panic!("no setting {name}"),
+            }
+        }
 
         pub const TUNABLE_PARAM_SPECS: &[SearchParamSpec] = &[
             $(
@@ -197,6 +209,50 @@ search_params! {
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 1 => (0, 8, 1.0, 0.002, "Pawn history malus scale");
     delta_margin: i32 = 306 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
+    t_nmp_r: i32 = 448 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_nmp_rd: i32 = 32 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_nmp_imp: i32 = 47 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmr_base: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmr_div: i32 = 200 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmr_hist: i32 = 4096 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmr_cont: i32 = 6144 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmr_corr: i32 = 15185 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmp_open: i32 = 400 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_lmp_bound: i32 = 25 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_rfp_blend: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_malus: i32 = 125 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_pawn_bonus: i32 = 128 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_pawn_malus: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_qs_floor: i32 = -37 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_qs_evasion: i32 = -74 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_fut_base: i32 = 36 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_fut_nobest: i32 = 137 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_fut_depth: i32 = 108 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_hist_prune: i32 = 4083 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_hist_depth: i32 = 3208 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_se_margin: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_se_double: i32 = 32 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_se_triple: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_hind: i32 = 173 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_deeper: i32 = 43 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_shallower: i32 = 9 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ttshort: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_corr_div: i32 = 77 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_corr_rate: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_smooth: i32 = 512 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_evaldiff: i32 = 128 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_cut_soft: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_opt_time: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_instab: i32 = 214 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_falling: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_main: i32 = 128 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_pawn: i32 = 128 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_cont: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_check: i32 = 16384 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_low: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_ord_threat: i32 = 48 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_good_quiet: i32 = -14000 => (-100000, 100000, 1.0, 0.002, "tuned");
+    t_cont_reduce_hist: i32 = 4096 => (-100000, 100000, 1.0, 0.002, "tuned");
 }
 
 // Fixed ordering offsets, never tuned.
@@ -234,6 +290,92 @@ fn rewrite_row(line: &str, new_default: &impl Fn(&str) -> Option<i64>) -> Option
     let end = rest.find(" =>").or_else(|| rest.find(';'))?;
     rest[..end].trim().replace('_', "").parse::<i64>().ok()?;
     Some(format!("{head} = {value}{}", &rest[end..]))
+}
+
+/// (name, value when up, value when down); setting i goes up for the side whose bit i is set.
+const FACTORS: &[(&str, i32, i32)] = &[
+    ("razoring_quad", 305, 205),
+    ("nmp_base", 410, 290),
+    ("nmp_depth_mult", 44, 28),
+    ("t_nmp_r", 480, 416),
+    ("t_nmp_rd", 37, 27),
+    ("t_nmp_imp", 80, 14),
+    ("t_lmr_base", 120, 80),
+    ("t_lmr_div", 218, 182),
+    ("t_lmr_hist", 5200, 3200),
+    ("t_lmr_cont", 7800, 4800),
+    ("t_lmr_corr", 20000, 11000),
+    ("hlp_history_reduce", 700, -100),
+    ("hlp_history_leaf", 500, -500),
+    ("t_lmp_open", 480, 320),
+    ("t_lmp_bound", 31, 19),
+    ("aspiration_window", 75, 45),
+    ("rfp_mult_tt", 97, 75),
+    ("rfp_mult_no_tt", 82, 62),
+    ("rfp_improving_mult", 3000, 1950),
+    ("rfp_worsening_mult", 850, 350),
+    ("t_rfp_blend", 180, 30),
+    ("probcut_margin", 235, 165),
+    ("probcut_improving", 90, 36),
+    ("probcut_divisor", 400, 230),
+    ("low_depth_probcut_margin", 820, 540),
+    ("see_capture_linear", 200, 132),
+    ("see_capture_hist_div", 38, 20),
+    ("see_quiet_quad", 44, 26),
+    ("history_bonus_base", 370, 230),
+    ("history_bonus_cap", 1950, 1130),
+    ("t_malus", 150, 100),
+    ("t_pawn_bonus", 164, 92),
+    ("t_pawn_malus", 92, 36),
+    ("delta_margin", 366, 246),
+    ("t_qs_floor", -5, -70),
+    ("t_qs_evasion", -30, -120),
+    ("t_fut_base", 75, 0),
+    ("t_fut_nobest", 185, 90),
+    ("t_fut_depth", 124, 92),
+    ("t_hist_prune", 5100, 3100),
+    ("t_hist_depth", 4100, 2450),
+    ("t_se_margin", 78, 50),
+    ("t_se_double", 46, 18),
+    ("t_se_triple", 90, 38),
+    ("t_hind", 230, 115),
+    ("t_deeper", 62, 24),
+    ("t_shallower", 18, 0),
+    ("t_ttshort", 140, 60),
+    ("t_corr_div", 95, 62),
+    ("t_corr_rate", 140, 65),
+    ("t_smooth", 750, 350),
+    ("t_evaldiff", 180, 76),
+    ("t_cut_soft", 250, 0),
+    ("t_opt_time", 113, 88),
+    ("t_instab", 300, 130),
+    ("t_falling", 150, 55),
+    ("t_ord_main", 176, 84),
+    ("t_ord_pawn", 176, 84),
+    ("t_ord_cont", 90, 42),
+    ("t_ord_check", 24000, 9000),
+    ("t_ord_low", 96, 34),
+    ("t_ord_threat", 72, 24),
+    ("t_good_quiet", -8000, -22000),
+    ("t_cont_reduce_hist", 5600, 2900),
+];
+
+pub fn factor_bit(seed: u64, i: usize) -> bool {
+    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) & 1 == 1
+}
+
+/// TUNE=<seed>:<+|-> sets every factor to one of its two values; the other side gets the opposite ones.
+pub fn init_from_env() {
+    let Ok(v) = std::env::var("TUNE") else { return };
+    let (seed, side) = v.split_once(':').expect("TUNE=<seed>:<+|->");
+    let seed: u64 = seed.parse().expect("seed");
+    for (i, &(name, up, down)) in FACTORS.iter().enumerate() {
+        let v = if factor_bit(seed, i) == (side == "+") { up } else { down };
+        cell(name).store(v, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

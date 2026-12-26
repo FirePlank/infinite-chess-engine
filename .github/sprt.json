@@ -1,10 +1,10 @@
 {
-  "name": "695_tighter_margins",
-  "old": "00b572a0e51f604c7dd9af2ff81d1a7224bc6ce8",
-  "games": 6000,
+  "name": "fact1_64_settings",
+  "old": "f9c13420",
+  "games": 40000,
   "shards": 38,
-  "variants": "site",
-  "tc": "10+0.1",
+  "variants": "Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers",
+  "tc": "3+0.03",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 1000
