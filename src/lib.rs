@@ -727,7 +727,7 @@ impl Engine {
         // Calculates optimal and maximum thinking time based on remaining budget.
 
         // Move overhead for communication latency
-        let move_overhead: u64 = 10; // short clocks in this test
+        let move_overhead: u64 = 50;
 
         // Calculate scaled time (remaining time minus one move overhead)
         let scaled_time = remaining_ms.saturating_sub(move_overhead);
@@ -777,8 +777,7 @@ impl Engine {
         // Multiply by originalTimeAdjust to prevent overspending
         let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
             .min(0.213035 * remaining_ms as f64 / time_left))
-            * original_time_adjust
-            * crate::search::params::t_opt_time() as f64 / 100.0;
+            * original_time_adjust;
 
         // maxScale: multiplier from optimum to maximum
         // Stockfish caps the whole sum, not just the constant.
