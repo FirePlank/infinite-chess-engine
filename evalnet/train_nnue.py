@@ -208,7 +208,22 @@ class Nnue(nn.Module):
             h.clamp_weights()
 
 
-def gather(d, ids):
+def mirror_rows(n):
+    """For each sparse row the row of the same piece on the other side of its view's royal (x offset
+    negated): the board rows and the pawn promotion rows, as axis_bucket in src/eval_net/nnue.rs
+    orders them. Relation rows have no side. Infinite chess has no left or right, so a mirrored
+    position is worth the same."""
+    ax = torch.tensor([6, 5, 4, 3, 2, 1, 0, 8, 7, 10, 9, 12, 11, 14, 13])
+    p, board = torch.arange(n), 2 * NT * AXIS2
+    i = torch.arange(board)
+    p[:board] = i - i % AXIS2 + ax[i % AXIS2 // 15] * 15 + i % 15
+    j = torch.arange(2 * 8 * 15)
+    p[board : board + len(j)] = board + j - j % 15 + ax[j % 15]
+    return p
+
+
+def gather(d, ids, mirror=None):
+    """The inputs of positions `ids`; with `mirror` (mirror_rows) a random half of them mirrored."""
     n0, n1, start = d["n0"][ids].long(), d["n1"][ids].long(), d["off"][ids]
     lens = n0 + n1
     total = int(lens.sum())
@@ -217,6 +232,9 @@ def gather(d, ids):
     flat = d["sp"][idx.to(d["sp"].device)].to(ids.device, non_blocking=True).long()
     sizes = torch.stack([n0, n1], 1).reshape(-1)
     bag_off = torch.cumsum(sizes, 0) - sizes
+    if mirror is not None:
+        on = torch.repeat_interleave(torch.rand(len(ids), device=ids.device) < 0.5, lens)
+        flat = torch.where(on, mirror[flat], flat)
     x = d["x"][ids.to(d["x"].device)].to(ids.device, non_blocking=True)
     return x.float() / IN_SCALE, flat, bag_off, d["bucket"][ids]
 
@@ -362,6 +380,7 @@ def main():
     ap.add_argument("--fast-from", type=int, help="sparse features from this one on learn --fast times as fast (new ones, on top of a trained net)")
     ap.add_argument("--fast", type=float, default=8.0)
     ap.add_argument("--wd", type=float, default=0.0, help="AdamW weight decay")
+    ap.add_argument("--no-mirror", action="store_true", help="train without showing a random half of each batch mirrored left-right")
     ap.add_argument("--row-decay", type=float, default=3.0, help="AdamW weight decay of the sparse rows (0 overfits, 20 is too much)")
     ap.add_argument("--val-mod", type=int, default=20, help="games with id %% val-mod == 0 validate")
     ap.add_argument("--max-records", type=int, default=0)
@@ -434,13 +453,14 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=steps, pct_start=0.05)
     names = ("engine", "nnue", "blend25", "blend50", "blend75", "engine*0.75", "engine*0.5", "exported50")
     best = None
+    mirror = None if args.no_mirror else mirror_rows(len(model.ft)).to(dev)
     for ep in range(1, args.epochs + 1):
         model.set_qat(ep > args.epochs - args.qat_epochs)
         t0, tl, nb = time.time(), 0.0, 0
         perm = train_ids[torch.randperm(len(train_ids), device=dev)]
         for i in range(0, len(perm), args.batch):
             b = perm[i : i + args.batch]
-            x, flat, bag, bk = gather(d, b)
+            x, flat, bag, bk = gather(d, b, mirror)
             out = model(x, flat, bag, len(b), bk) * OUT_SCALE
             t = targets(d, b, lam_train, args.k, "course")
             loss = ((torch.sigmoid(out / args.k) - t) ** 2).mean()
