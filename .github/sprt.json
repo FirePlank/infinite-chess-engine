@@ -1,6 +1,6 @@
 {
-  "name": "691_search_positions",
-  "old": "decd347e",
+  "name": "693_mirrored_training",
+  "old": "d1ab36ff",
   "games": 6000,
   "shards": 38,
   "variants": "base_only",
