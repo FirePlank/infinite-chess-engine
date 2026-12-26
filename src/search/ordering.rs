@@ -58,8 +58,8 @@ pub fn score_move(
         let is_winning = super::see_ge(game, m, see_winning_threshold());
 
         // Capture history
-        let cap_hist =
-            searcher.capture_history[m.piece.piece_type() as usize][victim_type as usize];
+        let cap_hist = searcher.capture_history[m.piece.piece_type() as usize]
+            [crate::search::capto(victim_type as usize, &m.to)];
 
         score += mvv_lva + (cap_hist / 8);
         if is_winning {
@@ -228,7 +228,8 @@ fn capture_sort_key(searcher: &Searcher, game: &GameState, m: &Move) -> i32 {
     let promo_gain = m.promotion.map_or(0, |pt| {
         game.get_piece_value(pt, attacker_color) - attacker_val
     });
-    let cap_hist = searcher.capture_history[m.piece.piece_type() as usize][victim_type as usize];
+    let cap_hist = searcher.capture_history[m.piece.piece_type() as usize]
+        [crate::search::capto(victim_type as usize, &m.to)];
     (victim_val + promo_gain) * 10 - attacker_val + (cap_hist / 8)
 }
 

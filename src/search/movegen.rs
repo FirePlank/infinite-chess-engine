@@ -645,7 +645,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(target_idx))
+                .and_then(|row| row.get(crate::search::capto(target_idx, &m.to)))
                 .copied()
                 .unwrap_or(0);
 
@@ -663,7 +663,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(PieceType::Pawn as usize))
+                .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
                 .copied()
                 .unwrap_or(0);
             10 * victim_val - attacker_val + (cap_hist / 8)
@@ -766,6 +766,9 @@ impl StagedMoveGen {
             score += 24000;
         }
 
+        score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
+            [crate::search::from_to_key(m)];
+
         if self.ply < LOW_PLY_HISTORY_SIZE {
             let move_hash = crate::search::low_ply_key(m);
             unsafe {
@@ -854,7 +857,7 @@ impl StagedMoveGen {
                 )
                 && !Self::attacked_through_origin(game, m)
             {
-                score += (mover_val * 5).min(10000);
+                score += (mover_val * 7).min(10000);
             }
         }
 

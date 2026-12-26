@@ -159,15 +159,14 @@ search_params! {
     lmr_min_moves: usize = 2 => (1, 16, 1.0, 0.002, "Late move reduction minimum move count");
     lmr_divisor: usize = 2 => (1, 8, 1.0, 0.002, "Late move reduction divisor");
     lmr_cutoff_thresh: u8 = 2 => (1, 8, 1.0, 0.002, "Late move reduction cutoff threshold");
-    lmr_tt_history_thresh: i32 = -1000 => (-4000, 0, 64.0, 0.002, "Late move reduction TT history threshold");
     hlp_max_depth: usize = 4 => (1, 8, 1.0, 0.002, "History leaf pruning maximum depth");
-    hlp_min_moves: usize = 4 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
+    hlp_min_moves: usize = 5 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
     hlp_history_reduce: i32 = 300 => (-2000, 2000, 64.0, 0.002, "History threshold for extra late-move reduction");
     hlp_history_leaf: i32 = 0 => (-2000, 2000, 64.0, 0.002, "History threshold for pruning leaf moves");
     lmp_base: usize = 3 => (1, 12, 1.0, 0.002, "Late move pruning base");
     lmp_depth_mult: usize = 1 => (0, 6, 1.0, 0.002, "Late move pruning depth multiplier");
-    aspiration_window: i32 = 45 => (8, 256, 8.0, 0.002, "Initial aspiration window");
-    aspiration_fail_mult: i32 = 4 => (2, 8, 1.0, 0.002, "Aspiration fail expansion multiplier");
+    aspiration_window: i32 = 34 => (8, 256, 8.0, 0.002, "Initial aspiration window");
+    aspiration_fail_mult: i32 = 3 => (2, 8, 1.0, 0.002, "Aspiration fail expansion multiplier");
     aspiration_max_window: i32 = 1000 => (256, 4000, 64.0, 0.002, "Maximum aspiration window");
     rfp_max_depth: usize = 14 => (1, 20, 1.0, 0.002, "Reverse futility maximum depth");
     rfp_mult_tt: i32 = 86 => (1, 256, 4.0, 0.002, "Reverse futility TT multiplier");
