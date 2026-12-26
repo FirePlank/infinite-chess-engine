@@ -6,12 +6,12 @@ use crate::search::params::{
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
-    lmr_divisor, lmr_min_depth, lmr_min_moves, lmr_tt_history_thresh, low_depth_probcut_margin,
-    nmp_base, nmp_depth_mult, nmp_min_depth, nmp_reduction_base, nmp_reduction_div,
-    pawn_history_bonus_scale, pawn_history_malus_scale, probcut_depth_sub, probcut_divisor,
-    probcut_improving, probcut_margin, probcut_min_depth, razoring_quad, rfp_improving_mult,
-    rfp_max_depth, rfp_mult_no_tt, rfp_mult_tt, rfp_worsening_mult, see_capture_hist_div,
-    see_capture_linear, see_quiet_quad,
+    lmr_divisor, lmr_min_depth, lmr_min_moves, low_depth_probcut_margin, nmp_base, nmp_depth_mult,
+    nmp_min_depth, nmp_reduction_base, nmp_reduction_div, pawn_history_bonus_scale,
+    pawn_history_malus_scale, probcut_depth_sub, probcut_divisor, probcut_improving,
+    probcut_margin, probcut_min_depth, razoring_quad, rfp_improving_mult, rfp_max_depth,
+    rfp_mult_no_tt, rfp_mult_tt, rfp_worsening_mult, see_capture_hist_div, see_capture_linear,
+    see_quiet_quad,
 };
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 // For web WASM (browser), use js_sys::Date for timing
@@ -430,6 +430,18 @@ static LMR_TABLE: OnceLock<[[i32; 256]; MAX_PLY]> = OnceLock::new();
 #[inline(always)]
 pub(crate) fn low_ply_key(m: &Move) -> usize {
     (hash_move_dest(m) | ((m.piece.piece_type() as usize & 15) << 8)) & LOW_PLY_HISTORY_MASK
+}
+
+/// Column of the capture history: the victim and its square.
+#[inline(always)]
+pub(crate) fn capto(victim: usize, to: &crate::board::Coordinate) -> usize {
+    victim | hash_coord_16(to.x, to.y) << 5
+}
+
+/// Key of the from-to history.
+#[inline(always)]
+pub(crate) fn from_to_key(m: &Move) -> usize {
+    (hash_move_from(m) << 4 ^ hash_move_dest(m) * 7) & 4095
 }
 
 /// Side index for the quiet-history tables. PlayerColor is Neutral=0/White=1/Black=2
@@ -1077,9 +1089,12 @@ pub struct Searcher {
     // History heuristic [piece_type][to_square_hash]
     pub history: Box<[[[i32; 256]; 32]; 2]>,
 
-    // Capture history [moving_piece_type][captured_piece_type], ordering captures
-    // beyond pure MVV-LVA.
-    pub capture_history: Box<[[i32; 32]; 32]>,
+    // Capture history [moving_piece_type][captured_piece_type and its square, see `capto`],
+    // ordering captures beyond pure MVV-LVA.
+    pub capture_history: Box<[[i32; 512]; 32]>,
+
+    /// Quiet history [side][hash of from and to square].
+    pub from_to_history: Box<[[i32; 4096]; 2]>,
 
     // Countermove heuristic [prev_from_hash][prev_to_hash] -> (piece_type, to_x, to_y)
     // Stores the move that refuted the previous move (for quiet beta cutoffs).
@@ -1279,7 +1294,7 @@ impl Searcher {
             },
             capture_history: unsafe {
                 Box::from_raw(
-                    Box::into_raw(vec![0i32; 32 * 32].into_boxed_slice()) as *mut [[i32; 32]; 32]
+                    Box::into_raw(vec![0i32; 32 * 512].into_boxed_slice()) as *mut [[i32; 512]; 32]
                 )
             },
             countermoves: unsafe {
@@ -1340,6 +1355,7 @@ impl Searcher {
                 )
             },
             lastmove_corrhist: Box::new([[0; LASTMOVE_CORRHIST_SIZE]; 2]),
+            from_to_history: Box::new([[0; 4096]; 2]),
             tt_move_history: 0,
             reduction_stack: vec![0; MAX_PLY],
             move_count_stack: vec![0; MAX_PLY],
@@ -1463,8 +1479,12 @@ impl Searcher {
             }
         }
 
-        // Capture history has the same staleness problem and is only 4 KB, so the
-        // pass is free next to the 64 KB main table above.
+        for side in self.from_to_history.iter_mut() {
+            for v in side.iter_mut() {
+                *v = *v * 729 / 1024;
+            }
+        }
+        // Capture history has the same staleness problem.
         for victim in self.capture_history.iter_mut() {
             for v in victim.iter_mut() {
                 *v = *v * 729 / 1024;
@@ -1520,6 +1540,9 @@ impl Searcher {
             }
         }
 
+        for side in self.from_to_history.iter_mut() {
+            side.fill(0);
+        }
         for row in self.capture_history.iter_mut() {
             for val in row.iter_mut() {
                 *val = 0;
@@ -1705,10 +1728,16 @@ impl Searcher {
     /// Gravity-style capture-history update (mirrors `update_history`), clamped to
     /// [-history_max_gravity, history_max_gravity]. Indexed by mover and victim type.
     #[inline]
-    pub fn update_capture_history(&mut self, piece: PieceType, victim: PieceType, bonus: i32) {
+    pub fn update_capture_history(
+        &mut self,
+        piece: PieceType,
+        victim: PieceType,
+        to: &crate::board::Coordinate,
+        bonus: i32,
+    ) {
         let max_h = params::history_max_gravity();
         let clamped = bonus.clamp(-max_h, max_h);
-        let entry = &mut self.capture_history[piece as usize][victim as usize];
+        let entry = &mut self.capture_history[piece as usize][capto(victim as usize, to)];
         *entry += clamped - ((*entry * clamped.abs()) >> 14);
     }
 
@@ -1913,8 +1942,8 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 34
-                + opp_corr * 8
+            (nonpawn_corr * 26
+                + opp_corr * 16
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
@@ -2647,11 +2676,11 @@ fn search_with_searcher(
             let reduction = (1.43 + searcher.hot.prev_time_reduction) / (2.28 * time_reduction);
 
             // bestMoveInstability: spend more time when best move keeps changing
-            let instability = (1.02 + 1.7 * searcher.hot.tot_best_move_changes).min(2.5);
+            let instability = (1.02 + 1.2 * searcher.hot.tot_best_move_changes).min(2.5);
 
             // Calculate totalTime with all factors
             let mut total_factors =
-                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, 2.5);
+                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, 3.1);
 
             // If it's a soft limit (like fixed time per move), we want to use
             // nearly all of the time, not stop early to save time.
@@ -4244,6 +4273,13 @@ fn update_quiet_best_stats(
     );
 
     searcher.update_low_ply_history(ply, low_ply_key(m), bonus);
+    let side = hist_color(m.piece.color());
+    for q in quiets_searched.iter().chain(std::iter::once(m)) {
+        let best = q.from == m.from && q.to == m.to;
+        let adj = if best { bonus } else { -bonus };
+        let e = &mut searcher.from_to_history[side][from_to_key(q)];
+        *e += adj - ((*e * adj.abs()) >> 14);
+    }
 
     for quiet in quiets_searched {
         let qidx = hash_move_dest(quiet);
@@ -4871,7 +4907,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             let nmp_margin = static_eval - (nmp_depth_mult() * depth as i32)
                 + nmp_base()
                 + 47 * improving as i32;
-            if nmp_margin >= beta && game.has_non_pawn_material(game.turn) {
+            if nmp_margin >= beta && eval >= beta && game.has_non_pawn_material(game.turn) {
                 let saved_ep = game.en_passant;
                 let saved_plies_from_null = game.plies_from_null;
                 let saved_repetition = game.repetition;
@@ -5096,7 +5132,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
     // Singular extension conditions (checked when we reach the TT move in the loop)
     // We cache the TT probe result here to avoid re-probing
-    let se_conditions = if depth >= 6 && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
+    let se_conditions = if depth >= 5 && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
     {
         if tt_hit_node
             && (tt_data_bound == TTFlag::LowerBound || tt_data_bound == TTFlag::Exact)
@@ -5194,7 +5230,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * 8 / 5;
+                lmp_count *= 2;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5216,7 +5252,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     continue;
                 }
                 if let Some(cap_type) = captured_type.filter(|_| !is_royal_capture_win) {
-                    let capt_hist = searcher.capture_history[p_type as usize][cap_type as usize];
+                    let capt_hist =
+                        searcher.capture_history[p_type as usize][capto(cap_type as usize, &m.to)];
 
                     // SEE pruning for captures: skip losing captures
                     // Exempt moves that give check (they have tactical significance)
@@ -5394,7 +5431,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             is_tt_move
                 && !is_pv
                 && excluded_move.is_none()
-                && depth >= 6 + (tt_pv as usize)
+                && depth >= 5 + (tt_pv as usize)
                 && !searcher.is_shuffling(game, &m, ply, is_capture)
         }) {
             // Singular extension margin with TT Move History adjustment.
@@ -5616,12 +5653,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     if all_node {
                         reduction += 1;
                     }
-                }
-
-                // If TT moves have been unreliable (low tt_move_history), reduce less
-                // since the move ordering from TT may not be trustworthy.
-                if searcher.tt_move_history < lmr_tt_history_thresh() && reduction > 0 {
-                    reduction -= 1;
                 }
 
                 // A move history favours, answering one it disfavours, is searched deeper;
@@ -5883,7 +5914,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // Reward the capture that produced the cutoff.
                 let bonus = (history_bonus_base() * depth as i32 - history_bonus_sub())
                     .min(history_bonus_cap());
-                searcher.update_capture_history(m.piece.piece_type(), cap_type, bonus);
+                searcher.update_capture_history(m.piece.piece_type(), cap_type, &m.to, bonus);
             }
             break;
         } else if let Some(cap_type) = captured_type {
@@ -5891,7 +5922,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // (symmetric magnitude with the cutoff bonus).
             let malus = (history_bonus_base() * depth as i32 - history_bonus_sub())
                 .min(history_bonus_cap());
-            searcher.update_capture_history(m.piece.piece_type(), cap_type, -malus * 5 / 4);
+            searcher.update_capture_history(m.piece.piece_type(), cap_type, &m.to, -malus * 5 / 4);
         }
     }
 
@@ -6077,6 +6108,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 searcher.update_capture_history(
                     PieceType::from_u8(mover),
                     PieceType::from_u8(victim),
+                    &searcher.move_history[ply - 1]
+                        .map_or(crate::board::Coordinate { x: 0, y: 0 }, |m| m.to),
                     bonus,
                 );
             }
