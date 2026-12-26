@@ -3,7 +3,7 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
-use super::{LOW_PLY_HISTORY_SIZE, PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
+use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures, get_quiet_moves_into};
@@ -768,16 +768,6 @@ impl StagedMoveGen {
 
         score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
             [crate::search::from_to_key(m)];
-
-        if self.ply < LOW_PLY_HISTORY_SIZE {
-            let move_hash = crate::search::low_ply_key(m);
-            unsafe {
-                if let Some(row) = searcher.low_ply_history.get(self.ply) {
-                    let val = *row.get_unchecked(move_hash);
-                    score += 6 * val / (1 + self.ply as i32);
-                }
-            }
-        }
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and
         // unlike dest-hashed history this signal does not alias at deep nodes. Gated to
