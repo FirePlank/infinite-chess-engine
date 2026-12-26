@@ -740,13 +740,13 @@ impl StagedMoveGen {
                     .get_unchecked(side)
                     .get_unchecked(pt_idx)
                     .get_unchecked(idx);
-                score += 2 * val;
+                score += val * 5 / 3;
             }
         }
 
-        // Pawn history: 2 * pawnHistory[pawn_hash % SIZE][piece][to]
+        // Pawn history: pawnHistory[pawn_hash % SIZE][piece][to]
         let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
-        score += 2 * searcher.pawn_hist(ph_idx, pt_idx, idx);
+        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * 4 / 3;
 
         // Continuation history - Optimized using pre-calculated indices
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
@@ -763,7 +763,7 @@ impl StagedMoveGen {
 
         let gives_check = Self::move_gives_check_fast(game, m);
         if gives_check && super::see_ge(game, m, -75) {
-            score += 16384;
+            score += 24000;
         }
 
         if self.ply < LOW_PLY_HISTORY_SIZE {
@@ -771,7 +771,7 @@ impl StagedMoveGen {
             unsafe {
                 if let Some(row) = searcher.low_ply_history.get(self.ply) {
                     let val = *row.get_unchecked(move_hash);
-                    score += 8 * val / (1 + self.ply as i32);
+                    score += 6 * val / (1 + self.ply as i32);
                 }
             }
         }

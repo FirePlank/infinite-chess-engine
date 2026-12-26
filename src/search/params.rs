@@ -149,7 +149,7 @@ macro_rules! param {
 
 search_params! {
     /// Razoring margin per ply of depth.
-    razoring_quad: i32 = 255 => (100, 500, 12.0, 0.002, "Razoring quadratic margin");
+    razoring_quad: i32 = 230 => (100, 500, 12.0, 0.002, "Razoring quadratic margin");
     nmp_min_depth: usize = 3 => (1, 8, 1.0, 0.002, "Null move minimum depth");
     nmp_base: i32 = 350 => (100, 600, 16.0, 0.002, "Null move base margin");
     nmp_depth_mult: i32 = 36 => (8, 48, 2.0, 0.002, "Null move depth multiplier");
@@ -166,7 +166,7 @@ search_params! {
     hlp_history_leaf: i32 = 0 => (-2000, 2000, 64.0, 0.002, "History threshold for pruning leaf moves");
     lmp_base: usize = 3 => (1, 12, 1.0, 0.002, "Late move pruning base");
     lmp_depth_mult: usize = 1 => (0, 6, 1.0, 0.002, "Late move pruning depth multiplier");
-    aspiration_window: i32 = 60 => (8, 256, 8.0, 0.002, "Initial aspiration window");
+    aspiration_window: i32 = 45 => (8, 256, 8.0, 0.002, "Initial aspiration window");
     aspiration_fail_mult: i32 = 4 => (2, 8, 1.0, 0.002, "Aspiration fail expansion multiplier");
     aspiration_max_window: i32 = 1000 => (256, 4000, 64.0, 0.002, "Maximum aspiration window");
     rfp_max_depth: usize = 14 => (1, 20, 1.0, 0.002, "Reverse futility maximum depth");
@@ -181,7 +181,7 @@ search_params! {
     probcut_divisor: i32 = 315 => (32, 1024, 16.0, 0.002, "ProbCut static-eval divisor");
     low_depth_probcut_margin: i32 = 680 => (128, 2048, 32.0, 0.002, "Low-depth ProbCut margin");
     iir_min_depth: usize = 3 => (1, 12, 1.0, 0.002, "Internal iterative reduction minimum depth");
-    see_capture_linear: i32 = 166 => (0, 512, 8.0, 0.002, "SEE capture pruning linear term");
+    see_capture_linear: i32 = 183 => (0, 512, 8.0, 0.002, "SEE capture pruning linear term");
     see_capture_hist_div: i32 = 29 => (1, 128, 2.0, 0.002, "SEE capture history divisor");
     see_quiet_quad: i32 = 35 => (1, 128, 2.0, 0.002, "SEE quiet pruning quadratic term");
     see_winning_threshold: i32 = 0 => (-256, 256, 8.0, 0.002, "SEE threshold for classifying winning captures");
@@ -190,12 +190,12 @@ search_params! {
     sort_killer1: i32 = 900_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Primary killer ordering bonus");
     sort_killer2: i32 = 800_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Secondary killer ordering bonus");
     sort_countermove: i32 = 600_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Countermove ordering bonus");
-    history_bonus_base: i32 = 300 => (0, 1024, 16.0, 0.002, "History bonus base");
+    history_bonus_base: i32 = 335 => (0, 1024, 16.0, 0.002, "History bonus base");
     history_bonus_sub: i32 = 250 => (0, 1024, 16.0, 0.002, "History bonus subtraction");
-    history_bonus_cap: i32 = 1536 => (64, 8192, 64.0, 0.002, "History bonus cap");
+    history_bonus_cap: i32 = 1330 => (64, 8192, 64.0, 0.002, "History bonus cap");
     history_max_gravity: i32 = 16384 => (1024, 32768, 256.0, 0.002, "History gravity clamp");
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
-    pawn_history_malus_scale: i32 = 1 => (0, 8, 1.0, 0.002, "Pawn history malus scale");
+    pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
     delta_margin: i32 = 306 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
 }
 

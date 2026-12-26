@@ -1918,7 +1918,7 @@ impl Searcher {
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
-                / (CORRHIST_GRAIN * 77)
+                / (CORRHIST_GRAIN * 95)
         };
 
         let corrected = raw_eval + total_correction;
@@ -2647,7 +2647,7 @@ fn search_with_searcher(
             let reduction = (1.43 + searcher.hot.prev_time_reduction) / (2.28 * time_reduction);
 
             // bestMoveInstability: spend more time when best move keeps changing
-            let instability = (1.02 + 2.14 * searcher.hot.tot_best_move_changes).min(2.5);
+            let instability = (1.02 + 1.7 * searcher.hot.tot_best_move_changes).min(2.5);
 
             // Calculate totalTime with all factors
             let mut total_factors =
@@ -4245,25 +4245,22 @@ fn update_quiet_best_stats(
 
     searcher.update_low_ply_history(ply, low_ply_key(m), bonus);
 
-    // The quiets a cutoff beat are pushed down harder than it is pushed up.
-    let malus = bonus * 5 / 4;
-
     for quiet in quiets_searched {
         let qidx = hash_move_dest(quiet);
         if quiet.piece.piece_type() == m.piece.piece_type() && qidx == idx {
             continue;
         }
-        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -malus);
+        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -bonus);
         searcher.update_pawn_history(
             pawn_hash,
             quiet.piece.piece_type(),
             qidx,
-            -malus * pawn_history_malus_scale(),
+            -bonus * pawn_history_malus_scale() / 16,
         );
         // A quiet sharing the cutoff move's key would cancel its bonus.
         let qkey = low_ply_key(quiet);
         if qkey != low_ply_key(m) {
-            searcher.update_low_ply_history(ply, qkey, -malus);
+            searcher.update_low_ply_history(ply, qkey, -bonus);
         }
     }
 
@@ -4321,7 +4318,7 @@ fn update_quiet_best_stats(
                     let adj = if is_best {
                         bonus.min(history_bonus_cap())
                     } else {
-                        -malus
+                        -bonus
                     };
                     let weighted_adj = (adj * CONT_WEIGHTS[idx]) / 1024;
 
@@ -5197,7 +5194,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * 4 / 3;
+                lmp_count = lmp_count * 8 / 5;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5255,7 +5252,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 let history = main_hist + pawn_h + cont_h;
 
                 // History-based pruning: skip moves with very bad history
-                if history < -4083 * depth as i32 && !is_obstocean_breakout {
+                if history < -5000 * depth as i32 && !is_obstocean_breakout {
                     continue;
                 }
 
@@ -5273,7 +5270,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     continue;
                 }
 
-                let adj_lmr_depth = (lmr_depth + history / 3208).max(0);
+                let adj_lmr_depth = (lmr_depth + history / 2800).max(0);
 
                 // Quiet futility: skip moves that can't raise alpha
                 if !in_check && adj_lmr_depth < 13 && !is_obstocean_breakout {
@@ -5762,7 +5759,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // If it returned bad value, search shallower
                 let do_deeper_search =
                     (search_depth as i32) < base_depth && s > (best_score + 43 + 2 * base_depth);
-                let do_shallower_search = s < best_score + 9;
+                let do_shallower_search = s < best_score + 13;
                 let adjusted_depth =
                     (base_depth + (do_deeper_search as i32) - (do_shallower_search as i32))
                         .max((is_pv && pv_tt_move_deep) as i32) as usize;
@@ -6536,7 +6533,7 @@ fn quiescence(
             && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
             && !captures_royal_for_win
             && !is_loss(best_value)
-            && (!is_capture || !see_ge(game, m, -74))
+            && (!is_capture || !see_ge(game, m, -52))
         {
             continue;
         }
