@@ -1,9 +1,9 @@
 {
-  "name": "694_net_share_72",
-  "old": "48d33956",
+  "name": "695_tighter_margins",
+  "old": "00b572a0e51f604c7dd9af2ff81d1a7224bc6ce8",
   "games": 6000,
   "shards": 38,
-  "variants": "base_only",
+  "variants": "site",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
