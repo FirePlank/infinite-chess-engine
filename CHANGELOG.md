@@ -14,6 +14,26 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 
 The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` to `v8.4.0` have not been played head to head, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
 
+## v9.0.0 (2026-12-26)
+[compare to v8.5.0](https://github.com/FirePlank/infinite-chess-engine/compare/v8.5.0...v9.0.0)
+
+**It is about 61 Elo better than v8.5.0, and about 277 Elo better than v8.0.0.**
+
+Against v8.0.0 it wins between eleven and twelve games for every one it loses (174 wins, 15 losses and 51 draws over 240 games), and gains in all 15 variants played.
+
+### Added
+- The NNUE sees the squares a king can escape to (+3.1 +/- 6.3)
+
+### Changed
+- Reported scores: +1.00 now means 75% of the points, so scores get smaller. `rawCp` is unchanged
+- The NNUE is trained with random left-right mirroring (+27.2 +/- 9.2)
+- The NNUE is trained on 1.14M new positions from the engine's own searches (+23.8 +/- 9.1)
+- The NNUE sums its inputs in finer steps and is trained with weight decay (+20.6 +/- 8.3)
+- The NNUE's share of the evaluation is 60 to 72%, up from 48 to 64% (+17.6 +/- 8.2)
+- 19 search settings are tuned together (+13.3 +/- 6.8)
+- Search pruning margins are 15% tighter (+1.6 +/- 6.1)
+- The residual net is a quarter of its size, which makes the engine about 3.5% faster (+0.1 +/- 6.3)
+
 ## v8.5.0 (2026-12-25)
 [compare to v8.4.0](https://github.com/FirePlank/infinite-chess-engine/compare/v8.4.0...v8.5.0)
 
