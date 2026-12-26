@@ -402,7 +402,7 @@ pub use zobrist::{
 
 mod report;
 mod skill;
-pub use report::{report_cp, win_half_eval};
+pub use report::{report_cp, report_scale};
 pub(crate) use skill::get_best_move_limited;
 pub use skill::{MAX_PV_COUNT, MAX_SITE_SKILL, WIN_CHANCE_K, score_to_win_chance_permille};
 use skill::{deep_tactic_reference_depth, is_far_move, is_unfamiliar_move};
