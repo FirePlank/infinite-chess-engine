@@ -17,7 +17,6 @@ fn reset_world_bounds() {
 fn test_corrhist_constants() {
     assert!(CORRHIST_SIZE.is_power_of_two());
     assert!(LASTMOVE_CORRHIST_SIZE.is_power_of_two());
-    assert!(LOW_PLY_HISTORY_ENTRIES.is_power_of_two());
 }
 
 /// Native replica of the wasm MT analyse path (lib.rs): Lazy SMP helpers filling the
@@ -291,19 +290,6 @@ fn test_move_creation_for_search() {
     assert_eq!(m.from.y, 4);
     assert_eq!(m.to.x, 5);
     assert_eq!(m.to.y, 6);
-}
-
-#[test]
-fn test_update_low_ply_history() {
-    let mut searcher = Searcher::new(5000);
-
-    searcher.update_low_ply_history(0, 42, 100);
-    let val = searcher.low_ply_history[0][42 & LOW_PLY_HISTORY_MASK];
-    assert!(val > 0, "Low ply history should be updated");
-
-    // Update at ply >= LOW_PLY_HISTORY_SIZE should do nothing
-    searcher.update_low_ply_history(10, 42, 1000);
-    // Can't easily verify no change, but at least it shouldn't panic
 }
 
 #[cfg(feature = "multithreading")]

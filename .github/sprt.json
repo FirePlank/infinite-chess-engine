@@ -1,6 +1,6 @@
 {
-  "name": "697_features_and_settings",
-  "old": "v9.0.0",
+  "name": "698_cleanup",
+  "old": "aa75bf1d",
   "games": 6000,
   "shards": 38,
   "variants": "site",
