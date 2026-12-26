@@ -2,7 +2,7 @@
 //! walks its own stage sequence in [`MoveStage`] order, so the search can take a
 //! cutoff before later stages generate anything.
 
-use super::params::{r_checkorder_see, r_fromto, r_lowply, t_cw_four, t_cw_two, t_escape, t_ord_check, t_ord_pawn, t_sortlim, DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
+use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
 use super::{LOW_PLY_HISTORY_SIZE, PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
@@ -56,7 +56,6 @@ struct ScoredMove {
     /// Set only where quiet scoring already computed it; negamax reuses it
     /// instead of running a second `move_gives_check_fast` on the same move.
     gives_check: Option<bool>,
-    tactical: i32,
 }
 
 /// (idx, prev_cap, prev_ic, prev_piece, prev_to_h)
@@ -98,8 +97,6 @@ pub struct StagedMoveGen {
     end_bad_captures: usize,
     end_bad_quiets: usize,
     cached_gives_check: Option<bool>,
-    pub(crate) cached_tactical: i32,
-    tactical: std::cell::Cell<i32>,
     end_captures: usize,
     end_generated: usize,
 
@@ -281,8 +278,6 @@ impl StagedMoveGen {
             end_bad_captures: 0,
             end_bad_quiets: 0,
             cached_gives_check: None,
-            cached_tactical: 0,
-            tactical: std::cell::Cell::new(0),
             end_captures: 0,
             end_generated: 0,
             ply,
@@ -650,7 +645,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(crate::search::capto(target_idx, &m.to)))
+                .and_then(|row| row.get(target_idx))
                 .copied()
                 .unwrap_or(0);
 
@@ -668,7 +663,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
+                .and_then(|row| row.get(PieceType::Pawn as usize))
                 .copied()
                 .unwrap_or(0);
             10 * victim_val - attacker_val + (cap_hist / 8)
@@ -751,31 +746,27 @@ impl StagedMoveGen {
 
         // Pawn history: pawnHistory[pawn_hash % SIZE][piece][to]
         let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
-        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * t_ord_pawn() / 300;
+        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * 4 / 3;
 
         // Continuation history - Optimized using pre-calculated indices
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
         let cur_to_hash = hash_coord_16(m.to.x, m.to.y);
 
-        let cont_weights: [i32; 3] = [1024, t_cw_two(), t_cw_four()];
+        const CONT_WEIGHTS: [i32; 3] = [1024, 712, 410];
         for &(idx, prev_cap, prev_ic, prev_piece, prev_to_h) in &self.cont_history_indices {
             // Access: cont_history[idx][prev_cap][prev_ic][prev_piece][prev_to_h][cur_from_hash][cur_to_hash]
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
             let val = searcher.cont_history[slot][prev_cap][prev_ic][prev_piece][prev_to_h]
                 [cur_from_hash][cur_to_hash] as i32;
-            score += (val * cont_weights[idx]) / 1024;
+            score += (val * CONT_WEIGHTS[idx]) / 1024;
         }
 
         let gives_check = Self::move_gives_check_fast(game, m);
-        if gives_check && (r_checkorder_see() != 0 || super::see_ge(game, m, -75)) {
-            score += t_ord_check();
+        if gives_check && super::see_ge(game, m, -75) {
+            score += 24000;
         }
 
-        if r_fromto() != 0 {
-            score += searcher.fromto[crate::search::hist_color(m.piece.color())][crate::search::fromto_key(m)];
-        }
-        self.tactical.set(0);
-        if r_lowply() == 0 && self.ply < LOW_PLY_HISTORY_SIZE {
+        if self.ply < LOW_PLY_HISTORY_SIZE {
             let move_hash = crate::search::low_ply_key(m);
             unsafe {
                 if let Some(row) = searcher.low_ply_history.get(self.ply) {
@@ -848,7 +839,6 @@ impl StagedMoveGen {
                     q *= 2;
                 }
                 score += q.min(12000);
-                self.tactical.set(q.min(12000));
             }
 
             // Moving a valuable piece off an attacked square saves material, so order
@@ -864,8 +854,7 @@ impl StagedMoveGen {
                 )
                 && !Self::attacked_through_origin(game, m)
             {
-                score += (mover_val * t_escape() / 8).min(10000);
-                self.tactical.set(self.tactical.get() + (mover_val * 5).min(10000));
+                score += (mover_val * 5).min(10000);
             }
         }
 
@@ -1196,7 +1185,6 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check: None,
-                tactical: 0,
             });
         }
     }
@@ -1255,7 +1243,6 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check,
-                tactical: self.tactical.get(),
             });
         }
     }
@@ -1273,7 +1260,6 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check,
-                tactical: self.tactical.get(),
             });
         }
     }
@@ -1288,7 +1274,6 @@ impl StagedMoveGen {
 
     pub fn next(&mut self, game: &GameState, searcher: &Searcher) -> Option<Move> {
         self.cached_gives_check = None;
-        self.cached_tactical = 0;
         loop {
             match self.stage {
                 MoveStage::MainTT
@@ -1419,7 +1404,7 @@ impl StagedMoveGen {
                     self.end_generated = self.moves.len();
 
                     // Partial sort with depth-based limit
-                    let limit = -t_sortlim() * self.depth;
+                    let limit = -3560 * self.depth;
                     partial_insertion_sort(&mut self.moves[quiet_start..], limit);
 
                     self.cur = quiet_start;
@@ -1439,7 +1424,6 @@ impl StagedMoveGen {
                             let sm = self.moves[self.cur];
                             self.cur += 1;
                             self.cached_gives_check = sm.gives_check;
- self.cached_tactical = sm.tactical;
                             return Some(sm.m);
                         }
                         // Bad quiet - swap to the front of the quiet span for later
@@ -1475,7 +1459,6 @@ impl StagedMoveGen {
                         let sm = self.moves[self.cur];
                         self.cur += 1;
                         self.cached_gives_check = sm.gives_check;
- self.cached_tactical = sm.tactical;
                         return Some(sm.m);
                     }
 
@@ -1498,7 +1481,6 @@ impl StagedMoveGen {
                         let sm = self.moves[self.cur];
                         self.cur += 1;
                         self.cached_gives_check = sm.gives_check;
- self.cached_tactical = sm.tactical;
                         return Some(sm.m);
                     }
                     self.stage = MoveStage::Done;

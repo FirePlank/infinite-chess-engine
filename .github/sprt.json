@@ -1,10 +1,10 @@
 {
-  "name": "fact2_features",
-  "old": "v9.0.0",
-  "games": 40000,
+  "name": "696_tuned_settings",
+  "old": "f9c13420",
+  "games": 6000,
   "shards": 38,
-  "variants": "Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers",
-  "tc": "3+0.03",
+  "variants": "site",
+  "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 1000
