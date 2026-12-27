@@ -53,7 +53,8 @@ impl Rows {
     /// Every row as often as it is on.
     pub fn list(&self) -> Vec<u16> {
         let on = self.0.as_flattened().iter().enumerate();
-        on.flat_map(|(r, &n)| std::iter::repeat_n(r as u16, n as usize)).collect()
+        on.flat_map(|(r, &n)| std::iter::repeat_n(r as u16, n as usize))
+            .collect()
     }
 }
 
@@ -107,31 +108,59 @@ impl Changes {
             unsafe { self.compare_avx2() };
             return;
         }
-        self.compare();
+        self.compare(unequal);
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     unsafe fn compare_avx2(&mut self) {
-        self.compare();
+        use std::arch::x86_64::*;
+        self.compare(
+            #[inline(always)]
+            |a, b| unsafe {
+                let [a, b] = [a, b].map(|v| _mm256_loadu_si256(v.as_ptr().cast()));
+                !_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32
+            },
+        );
     }
 
+    /// `unequal` gives a bit per place where two blocks differ.
     #[inline(always)]
-    fn compare(&mut self) {
+    fn compare(&mut self, unequal: impl Fn(&[u8; BLOCK], &[u8; BLOCK]) -> u32) {
         for (b, (now, last)) in self.now.0.iter().zip(&self.last.0).enumerate() {
-            if now == last {
-                continue;
-            }
-            for (i, (&n, &l)) in now.iter().zip(last).enumerate() {
-                let r = (b * BLOCK + i) as u16;
-                if n > l {
-                    self.added.extend(std::iter::repeat_n(r, (n - l) as usize));
-                } else if n < l {
-                    self.gone.extend(std::iter::repeat_n(r, (l - n) as usize));
-                }
+            let mut left = unequal(now, last);
+            while left != 0 {
+                let i = left.trailing_zeros() as usize;
+                left &= left - 1;
+                let (n, l) = (now[i], last[i]);
+                let to = if n > l {
+                    &mut self.added
+                } else {
+                    &mut self.gone
+                };
+                to.extend(std::iter::repeat_n(
+                    (b * BLOCK + i) as u16,
+                    n.abs_diff(l) as usize,
+                ));
             }
         }
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn unequal(a: &[u8; BLOCK], b: &[u8; BLOCK]) -> u32 {
+    use std::arch::wasm32::*;
+    let half = |i: usize| {
+        let [a, b] = [a, b].map(|v| unsafe { v128_load(v[i..i + 16].as_ptr().cast()) });
+        i8x16_bitmask(i8x16_ne(a, b)) as u32
+    };
+    half(0) | half(16) << 16
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+fn unequal(a: &[u8; BLOCK], b: &[u8; BLOCK]) -> u32 {
+    let both = a.iter().zip(b).enumerate();
+    both.fold(0, |d, (i, (a, b))| d | u32::from(a != b) << i)
 }
 
 /// Turns rows of one view into the same rows of the other.
@@ -242,10 +271,14 @@ impl SliderHits {
     /// Notes the piece `p` that stands alone between an enemy slider and the king of `own`.
     #[inline]
     pub fn add_between(&mut self, own: PlayerColor, slider: PieceType, p: Piece) {
-        let (s, t) = (slider as usize - 2, (p.piece_type() as usize).wrapping_sub(2));
+        let (s, t) = (
+            slider as usize - 2,
+            (p.piece_type() as usize).wrapping_sub(2),
+        );
         if p.color() != PlayerColor::Neutral && s < NT && t < NT {
             let block = 2 * usize::from(own == PlayerColor::White) + usize::from(p.color() == own);
-            self.between.push((NUM_BETWEEN + (block * NT + s) * NT + t) as u16);
+            self.between
+                .push((NUM_BETWEEN + (block * NT + s) * NT + t) as u16);
         }
     }
 }
@@ -406,9 +439,12 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
                 while bits != 0 {
                     let i = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    push(out, c, Piece::from_packed(tile.piece[i]).piece_type(), |q| {
-                        NUM_DEFENDED + q * DEFENCES + defence(i)
-                    });
+                    push(
+                        out,
+                        c,
+                        Piece::from_packed(tile.piece[i]).piece_type(),
+                        |q| NUM_DEFENDED + q * DEFENCES + defence(i),
+                    );
                 }
                 let mut left = occ & m[1 - c].iter().fold(0, |a, b| a | b);
                 for (k, hit) in m[1 - c].iter().enumerate() {
