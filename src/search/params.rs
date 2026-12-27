@@ -100,23 +100,11 @@ macro_rules! search_params {
 
             $(#[$meta])*
             #[cfg(not(any(feature = "param_tuning", feature = "search_tuning")))]
-            #[inline(always)]
-            pub fn $name() -> $ty {
-                cells::$name.load(std::sync::atomic::Ordering::Relaxed) as $ty
+            #[inline]
+            pub const fn $name() -> $ty {
+                $default
             }
         )*
-
-        #[allow(non_upper_case_globals)]
-        mod cells {
-            $(pub static $name: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new($default as i32);)*
-        }
-
-        fn cell(name: &str) -> &'static std::sync::atomic::AtomicI32 {
-            match name {
-                $(stringify!($name) => &cells::$name,)*
-                _ => panic!("no setting {name}"),
-            }
-        }
 
         pub const TUNABLE_PARAM_SPECS: &[SearchParamSpec] = &[
             $(
@@ -208,48 +196,6 @@ search_params! {
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
     delta_margin: i32 = 306 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
-    r_ce_incheck: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_lmr_capture: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_lmr_incheck: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_evasion_ext: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_recap_ext: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_lmr_ttpv: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_killer_lmr: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_bonus_big: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_cont_three: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_nmp_eval: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_lmr_first: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_cut_store: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_ce_depth: i32 = 3 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_neg_ext: i32 = 3 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_cut_neg: i32 = 1 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmr_nonimp: i32 = 1 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmr_cut: i32 = 1 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmr_ttcap: i32 = 1 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmr_check: i32 = 1 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_iir_all: i32 = 3 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_iir: i32 = 2 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_share_top: i32 = 72 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_share_low: i32 = 60 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_damp: i32 = 200 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_contempt: i32 = 15 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_opt_time: i32 = 90 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_instab: i32 = 120 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_maxmult: i32 = 310 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_falling: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmp_open: i32 = 600 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_se_depth: i32 = 5 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_escape: i32 = 7 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_opp: i32 = 16 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_np: i32 = 26 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_from_to: i32 = 64 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_ord_check: i32 = 24000 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_malus: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_nmp_r: i32 = 448 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_se_mult: i32 = 4 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_evaldiff: i32 = 2 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_fut_depth: i32 = 108 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmr_base: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
 }
 
 // Fixed ordering offsets, never tuned.
@@ -287,76 +233,6 @@ fn rewrite_row(line: &str, new_default: &impl Fn(&str) -> Option<i64>) -> Option
     let end = rest.find(" =>").or_else(|| rest.find(';'))?;
     rest[..end].trim().replace('_', "").parse::<i64>().ok()?;
     Some(format!("{head} = {value}{}", &rest[end..]))
-}
-
-/// (name, value when up, value when down); setting i goes up for the side whose bit i is set.
-const FACTORS: &[(&str, i32, i32)] = &[
-    ("r_ce_incheck", 1, 0),
-    ("r_lmr_capture", 1, 0),
-    ("r_lmr_incheck", 1, 0),
-    ("r_evasion_ext", 1, 0),
-    ("r_recap_ext", 1, 0),
-    ("r_lmr_ttpv", 1, 0),
-    ("r_killer_lmr", 1, 0),
-    ("r_bonus_big", 1, 0),
-    ("r_cont_three", 1, 0),
-    ("r_nmp_eval", 1, 0),
-    ("r_lmr_first", 1, 0),
-    ("r_cut_store", 1, 0),
-    ("t_ce_depth", 5, 2),
-    ("t_neg_ext", 4, 2),
-    ("t_cut_neg", 2, 0),
-    ("t_lmr_nonimp", 2, 0),
-    ("t_lmr_cut", 2, 0),
-    ("t_lmr_ttcap", 2, 0),
-    ("t_lmr_check", 2, 0),
-    ("t_iir_all", 4, 2),
-    ("t_iir", 3, 1),
-    ("t_share_top", 79, 65),
-    ("t_share_low", 69, 51),
-    ("t_damp", 320, 140),
-    ("t_contempt", 45, -15),
-    ("t_opt_time", 102, 79),
-    ("t_instab", 180, 60),
-    ("t_maxmult", 380, 250),
-    ("t_falling", 150, 55),
-    ("t_lmp_open", 760, 460),
-    ("lmp_base", 5, 1),
-    ("aspiration_window", 44, 25),
-    ("t_se_depth", 6, 4),
-    ("hlp_min_moves", 6, 4),
-    ("t_escape", 10, 4),
-    ("t_corr_opp", 26, 6),
-    ("t_corr_np", 35, 17),
-    ("t_from_to", 100, 30),
-    ("t_ord_check", 34000, 14000),
-    ("t_malus", 130, 75),
-    ("history_bonus_sub", 400, 100),
-    ("probcut_depth_sub", 5, 3),
-    ("t_nmp_r", 480, 416),
-    ("t_se_mult", 5, 3),
-    ("t_evaldiff", 3, 1),
-    ("t_fut_depth", 130, 88),
-    ("rfp_mult_tt", 100, 73),
-    ("t_lmr_base", 125, 75),
-];
-
-pub fn factor_bit(seed: u64, i: usize) -> bool {
-    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-    (z ^ (z >> 31)) & 1 == 1
-}
-
-/// TUNE=<seed>:<+|-> sets every factor to one of its two values; the other side gets the opposite ones.
-pub fn init_from_env() {
-    let Ok(v) = std::env::var("TUNE") else { return };
-    let (seed, side) = v.split_once(':').expect("TUNE=<seed>:<+|->");
-    let seed: u64 = seed.parse().expect("seed");
-    for (i, &(name, up, down)) in FACTORS.iter().enumerate() {
-        let v = if factor_bit(seed, i) == (side == "+") { up } else { down };
-        cell(name).store(v, std::sync::atomic::Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]

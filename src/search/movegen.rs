@@ -3,7 +3,6 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
-use super::params::{t_escape, t_from_to, t_ord_check};
 use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
@@ -764,11 +763,11 @@ impl StagedMoveGen {
 
         let gives_check = Self::move_gives_check_fast(game, m);
         if gives_check && super::see_ge(game, m, -75) {
-            score += t_ord_check();
+            score += 24000;
         }
 
         score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
-            [crate::search::from_to_key(m)] * t_from_to() / 64;
+            [crate::search::from_to_key(m)];
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and
         // unlike dest-hashed history this signal does not alias at deep nodes. Gated to
@@ -848,7 +847,7 @@ impl StagedMoveGen {
                 )
                 && !Self::attacked_through_origin(game, m)
             {
-                score += (mover_val * t_escape()).min(10000);
+                score += (mover_val * 7).min(10000);
             }
         }
 

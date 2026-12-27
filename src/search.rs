@@ -3,7 +3,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    r_bonus_big, r_ce_incheck, r_cont_three, r_cut_store, r_evasion_ext, r_killer_lmr, r_lmr_capture, r_lmr_first, r_lmr_incheck, r_lmr_ttpv, r_nmp_eval, r_recap_ext, t_ce_depth, t_contempt, t_corr_np, t_corr_opp, t_cut_neg, t_evaldiff, t_falling, t_fut_depth, t_iir, t_iir_all, t_instab, t_lmp_open, t_lmr_base, t_lmr_check, t_lmr_cut, t_lmr_nonimp, t_lmr_ttcap, t_malus, t_maxmult, t_neg_ext, t_nmp_r, t_se_depth, t_se_mult,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1342,7 +1341,7 @@ impl Searcher {
             move_count_stack: vec![0; MAX_PLY],
             cutoff_cnt: vec![0; MAX_PLY + 2], // +2 for (ply+2) access pattern
             move_rule_limit: 100,             // Default, will be updated from GameState
-            contempt: t_contempt(),
+            contempt: CONTEMPT,
             plies_from_null: unsafe {
                 Box::from_raw(
                     Box::into_raw(vec![255u8; MAX_PLY].into_boxed_slice()) as *mut [u8; MAX_PLY]
@@ -1891,8 +1890,8 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * t_corr_np()
-                + opp_corr * t_corr_opp()
+            (nonpawn_corr * 26
+                + opp_corr * 16
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
@@ -2615,7 +2614,7 @@ fn search_with_searcher(
                 + 2.24 * (prev_avg - best_score) as f64
                 + 0.93 * (iter_val - best_score) as f64)
                 / 100.0;
-            let falling_eval = 1.0 + (falling_eval.clamp(0.57, 1.70) - 1.0) * t_falling() as f64 / 100.0;
+            let falling_eval = falling_eval.clamp(0.57, 1.70);
 
             // timeReduction: spend less time when best move is stable
             let k = 0.51;
@@ -2625,11 +2624,11 @@ fn search_with_searcher(
             let reduction = (1.43 + searcher.hot.prev_time_reduction) / (2.28 * time_reduction);
 
             // bestMoveInstability: spend more time when best move keeps changing
-            let instability = (1.02 + t_instab() as f64 / 100.0 * searcher.hot.tot_best_move_changes).min(2.5);
+            let instability = (1.02 + 1.2 * searcher.hot.tot_best_move_changes).min(2.5);
 
             // Calculate totalTime with all factors
             let mut total_factors =
-                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, t_maxmult() as f64 / 100.0);
+                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, 3.1);
 
             // If it's a soft limit (like fixed time per move), we want to use
             // nearly all of the time, not stop early to save time.
@@ -3056,7 +3055,7 @@ pub(crate) fn get_best_move_threaded(
             .game_rules
             .move_rule_limit
             .map_or(i32::MAX, |v| v as i32);
-        searcher.contempt = t_contempt();
+        searcher.contempt = CONTEMPT;
 
         let result = search_with_searcher(searcher, game, max_depth);
         let stats = build_search_stats(searcher);
@@ -4224,12 +4223,12 @@ fn update_quiet_best_stats(
         if quiet.piece.piece_type() == m.piece.piece_type() && qidx == idx {
             continue;
         }
-        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -bonus * t_malus() / 100);
+        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -bonus);
         searcher.update_pawn_history(
             pawn_hash,
             quiet.piece.piece_type(),
             qidx,
-            -bonus * t_malus() / 100 * pawn_history_malus_scale() / 16,
+            -bonus * pawn_history_malus_scale() / 16,
         );
     }
 
@@ -4287,7 +4286,7 @@ fn update_quiet_best_stats(
                     let adj = if is_best {
                         bonus.min(history_bonus_cap())
                     } else {
-                        -bonus * t_malus() / 100
+                        -bonus
                     };
                     let weighted_adj = (adj * CONT_WEIGHTS[idx]) / 1024;
 
@@ -4588,7 +4587,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         && let Some(prev) = searcher.move_history[ply - 1]
         && (searcher.moved_piece_history[ply - 1] as usize) < 32
     {
-        let bonus = (-t_evaldiff() * (searcher.eval_stack[ply - 1] + static_eval)).clamp(-300, 300);
+        let bonus = (-2 * (searcher.eval_stack[ply - 1] + static_eval)).clamp(-300, 300);
         let pt = searcher.moved_piece_history[ply - 1] as usize;
         let max_h = params::history_max_gravity();
         let adj = bonus.clamp(-max_h, max_h);
@@ -4643,9 +4642,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     let iir = if in_check || tt_move.is_some() || depth < iir_min_depth() {
         0
     } else if all_node && depth >= 4 {
-        t_iir_all() as usize
+        3
     } else {
-        t_iir() as usize
+        2
     };
 
     // TT Cutoff
@@ -4806,7 +4805,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 game.make_null_move();
 
-                let r = t_nmp_r() as usize / 64 + (t_nmp_r() % 64 >= 32 && depth % 2 == 1) as usize + depth / nmp_reduction_div() + (r_nmp_eval() * ((eval - beta) / 200).clamp(0, 2)) as usize;
+                let r = nmp_reduction_base() + depth / nmp_reduction_div();
                 let null_score = -negamax(&mut NegamaxContext {
                     searcher,
                     game,
@@ -5015,7 +5014,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
     // Singular extension conditions (checked when we reach the TT move in the loop)
     // We cache the TT probe result here to avoid re-probing
-    let se_conditions = if depth >= t_se_depth() as usize && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
+    let se_conditions = if depth >= 5 && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
     {
         if tt_hit_node
             && (tt_data_bound == TTFlag::LowerBound || tt_data_bound == TTFlag::Exact)
@@ -5113,7 +5112,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * t_lmp_open() as usize / 300;
+                lmp_count *= 2;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5200,7 +5199,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         if game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean {
                             160
                         } else {
-                            t_fut_depth()
+                            108
                         };
                     let futility_value = static_eval + 36 + no_best + per_depth * adj_lmr_depth;
                     // Hopeless even with two plies of history credit: the later quiets
@@ -5313,12 +5312,12 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             is_tt_move
                 && !is_pv
                 && excluded_move.is_none()
-                && depth >= t_se_depth() as usize + (tt_pv as usize)
+                && depth >= 5 + (tt_pv as usize)
                 && !searcher.is_shuffling(game, &m, ply, is_capture)
         }) {
             // Singular extension margin with TT Move History adjustment.
             let tt_history_adj = searcher.tt_move_history / 150;
-            let singular_beta = tt_s_base - (depth as i32) * t_se_mult() + tt_history_adj;
+            let singular_beta = tt_s_base - (depth as i32) * 4 + tt_history_adj;
 
             // Undo the TT move so we can search from the current position
             game.undo_move(&m, undo);
@@ -5399,24 +5398,17 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 return se_value;
             } else if tt_value.is_some_and(|v| v >= beta) {
                 // Negative extension: TT move is assumed to fail high but wasn't singular
-                extension = -t_neg_ext();
+                extension = -3;
             } else if cut_node {
-                extension = -t_cut_neg();
+                // On cut nodes, if TT move isn't assumed to fail high, reduce it
+                extension = -1;
             }
         }
 
         // A check near the horizon would otherwise be resolved by the qsearch
         // boundary instead of a real reply; give it one more ply. Gated on !in_check
         // so a forced sequence of replying checks can't chain extensions forever.
-        if extension == 0 && depth <= t_ce_depth() as usize && gives_check && (!in_check || r_ce_incheck() != 0) {
-            extension = 1;
-        }
-        if r_evasion_ext() != 0 && extension == 0 && in_check && depth <= 3 {
-            extension = 1;
-        }
-        if r_recap_ext() != 0 && extension == 0 && is_pv && is_capture && ply > 0 && searcher.capture_history_stack[ply - 1]
-            && searcher.move_history[ply - 1].is_some_and(|p| p.to == m.to)
-        {
+        if extension == 0 && depth <= 3 && gives_check && !in_check {
             extension = 1;
         }
 
@@ -5474,23 +5466,23 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 && !in_check
                 && !is_capture
             {
-                reduction = get_lmr(depth, legal_moves) * t_lmr_base() / 100;
+                reduction = get_lmr(depth, legal_moves);
 
                 // Reduce more when position is not improving
                 if !improving {
-                    reduction += t_lmr_nonimp();
+                    reduction += 1;
                 }
 
                 // A capturing TT move means these quiets are competing against a
                 // tactical refutation, so they earn more reduction.
                 if tt_capture {
-                    reduction += t_lmr_ttcap();
+                    reduction += 1;
                 }
 
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += t_lmr_cut();
+                    reduction += 1;
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).
@@ -5512,7 +5504,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     let ct = hash_coord_16(m.to.x, m.to.y);
                     let side = 3 * hist_color(m.piece.color());
                     for &(ci, pc, pi, pp, pt_h) in movegen.cont_history_indices.iter() {
-                        if ci < 2 + r_cont_three() as usize {
+                        if ci < 2 {
                             cont_score +=
                                 searcher.cont_history[ci + side][pc][pi][pp][pt_h][cf][ct] as i32;
                         }
@@ -5546,15 +5538,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // Lost games turn on check sequences against the king 3x as often as calm
                 // positions, so a checking move is searched a ply deeper.
                 if gives_check {
-                    reduction -= t_lmr_check();
-                }
-                if r_lmr_ttpv() != 0 && tt_pv {
-                    reduction -= 1;
-                }
-                if r_killer_lmr() != 0 && searcher.killers[ply][0].is_some_and(|k| k.from == m.from && k.to == m.to) {
-                    reduction -= 1;
-                }
-                if r_lmr_first() != 0 && legal_moves <= 3 {
                     reduction -= 1;
                 }
 
@@ -5564,12 +5547,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A move the reduction terms strongly favour is searched a ply deeper
                 // at PV and cut nodes (Stockfish).
                 reduction = reduction.clamp(-((!all_node) as i32), ((depth as i32) - 2).max(0));
-            }
-            if r_lmr_capture() != 0 && is_capture && !in_check && !gives_check && depth >= 3 && legal_moves >= 4 {
-                reduction = (get_lmr(depth, legal_moves) / 2).clamp(0, (depth as i32) - 2);
-            }
-            if r_lmr_incheck() != 0 && in_check && !is_capture && depth >= 3 && legal_moves >= 3 {
-                reduction = 1;
             }
 
             // Base child depth after LMR (with singular extension if applicable)
@@ -5756,7 +5733,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     &m,
                     &quiets_searched,
                     ply,
-                    depth + (r_bonus_big() != 0 && best_score > beta + 60) as usize,
+                    depth,
                     in_check,
                 );
             } else if let Some(cap_type) = captured_type {
@@ -5815,7 +5792,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
     // Adjust best value for fail high cases
     // Soften the score to prevent returning inflated values from reduced searches
-    if r_cut_store() == 0 && best_score >= beta && !is_decisive(best_score) && !is_decisive(alpha_orig) {
+    if best_score >= beta && !is_decisive(best_score) && !is_decisive(alpha_orig) {
         best_score = (best_score * depth as i32 + beta) / (depth as i32 + 1);
     }
 

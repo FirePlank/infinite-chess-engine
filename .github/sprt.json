@@ -1,9 +1,9 @@
 {
-  "name": "fact3_long",
-  "old": "616a6cb7dfa07a29c482de97365dddeae8caaed3",
-  "games": 26000,
+  "name": "698_cleanup",
+  "old": "aa75bf1d",
+  "games": 6000,
   "shards": 38,
-  "variants": "Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers",
+  "variants": "site",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
