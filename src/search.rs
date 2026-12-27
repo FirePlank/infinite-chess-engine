@@ -1901,7 +1901,7 @@ impl Searcher {
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
-                / (CORRHIST_GRAIN * 82)
+                / (CORRHIST_GRAIN * 87)
         };
 
         let corrected = raw_eval + total_correction;
@@ -2476,7 +2476,7 @@ fn search_with_searcher(
             let proactive_threshold = if searcher.hot.is_soft_limit {
                 0.90
             } else {
-                0.65
+                0.57
             };
             if searcher.hot.total_time_ms > 0.0
                 && elapsed > searcher.hot.total_time_ms * proactive_threshold
@@ -2620,17 +2620,17 @@ fn search_with_searcher(
                 + 3.36 * (prev_avg - best_score) as f64
                 + 1.40 * (iter_val - best_score) as f64)
                 / 100.0;
-            let falling_eval = 1.0 + (falling_eval.clamp(0.355, 2.05) - 1.0) * 0.83;
+            let falling_eval = 1.0 + (falling_eval.clamp(0.30, 2.05) - 1.0) * 0.93;
 
             // timeReduction: spend less time when best move is stable
             let k = 0.51;
-            let center = (searcher.hot.last_best_move_depth as f64) + 12.15;
+            let center = (searcher.hot.last_best_move_depth as f64) + 11.0;
             let time_reduction = 0.66 + 0.85 / (0.98 + (-k * (depth as f64 - center)).exp());
 
             let reduction = (1.43 + searcher.hot.prev_time_reduction) / (2.28 * time_reduction);
 
             // bestMoveInstability: spend more time when best move keeps changing
-            let instability = (1.02 + 1.2 * searcher.hot.tot_best_move_changes).min(2.5);
+            let instability = (1.02 + searcher.hot.tot_best_move_changes).min(2.5);
 
             // Calculate totalTime with all factors
             let mut total_factors =
@@ -5520,7 +5520,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         }
                     }
                 }
-                reduction -= (hist_score + pawn_score) * 1024 / 5200 + cont_score / 6;
+                reduction -= (hist_score + pawn_score) * 1024 / 5800 + cont_score / 6;
 
                 // Correction history adjustment: the correction alone, without the
                 // smoothing and noise terms static_eval also carries.
