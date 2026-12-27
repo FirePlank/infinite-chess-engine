@@ -1898,9 +1898,9 @@ impl Searcher {
 
             (nonpawn_corr * 26
                 + opp_corr * 17
-                + minor_corr * 23
+                + minor_corr * 26
                 + mat_corr * 17
-                + lastmove_corr * 18)
+                + lastmove_corr * 20)
                 / (CORRHIST_GRAIN * 87)
         };
 
@@ -2495,9 +2495,12 @@ fn search_with_searcher(
             let mut window_size = asp_win;
             let mut result;
             let mut retries = 0;
+            // Each fail high in a row is searched again one ply shallower.
+            let mut fail_highs = 0;
 
             loop {
-                result = negamax_root(searcher, game, depth, alpha, beta, &mut legal_moves);
+                let d = depth.saturating_sub(fail_highs).max(1);
+                result = negamax_root(searcher, game, d, alpha, beta, &mut legal_moves);
                 retries += 1;
 
                 if searcher.hot.stopped {
@@ -2508,10 +2511,12 @@ fn search_with_searcher(
                     // Failed low - widen alpha
                     window_size *= aspiration_fail_mult();
                     alpha = searcher.prev_score - window_size;
+                    fail_highs = 0;
                 } else if result >= beta {
                     // Failed high - widen beta
                     window_size *= aspiration_fail_mult();
                     beta = searcher.prev_score + window_size;
+                    fail_highs += 1;
                 } else {
                     // Score within window
                     break;
@@ -4037,7 +4042,7 @@ fn negamax_root(
             {
                 // History moves it as in the interior: a move that keeps producing
                 // cutoffs is reduced less, a known failure more.
-                (get_lmr(depth, legal_moves) - 1 - root_hist / 4096).clamp(0, depth as i32 - 2)
+                (get_lmr(depth, legal_moves) - 2 - root_hist / 4096).clamp(0, depth as i32 - 2)
                     as usize
             } else {
                 0
@@ -4771,7 +4776,13 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         } else {
             rfp_max_depth()
         };
-        if !tt_pv && depth < rfp_depth_cap && !is_loss(beta) && !is_win(eval) {
+        // A quiet TT move means a good move is known: search it instead.
+        if !tt_pv
+            && (tt_move.is_none() || tt_capture)
+            && depth < rfp_depth_cap
+            && !is_loss(beta)
+            && !is_win(eval)
+        {
             let futility_mult = if tt_hit_node {
                 rfp_mult_tt()
             } else {
@@ -5179,7 +5190,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 let history = main_hist + pawn_h + cont_h;
 
                 // History-based pruning: skip moves with very bad history
-                if history < -5000 * depth as i32 && !is_obstocean_breakout {
+                if history < -4600 * depth as i32 && !is_obstocean_breakout {
                     continue;
                 }
 
@@ -5197,11 +5208,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     continue;
                 }
 
-                let adj_lmr_depth = (lmr_depth + history / 2800).max(0);
+                let adj_lmr_depth = (lmr_depth + history / 2500).max(0);
 
                 // Quiet futility: skip moves that can't raise alpha
                 if !in_check && adj_lmr_depth < 13 && !is_obstocean_breakout {
-                    let no_best = if best_move.is_none() { 137 } else { 0 };
+                    let no_best = if best_move.is_none() { 155 } else { 0 };
                     // Obstocean wants more quiets searched (its LMP count is larger too).
                     let per_depth =
                         if game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean {

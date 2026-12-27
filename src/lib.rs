@@ -204,8 +204,8 @@ impl Variant {
             | Variant::DoubleKingClassical
             | Variant::DoubleKingChess
             | Variant::AllPiecesClassical => 1.5,
-            Variant::ClassicalPlus | Variant::Palace | Variant::Obstocean => 1.35,
-            Variant::Core | Variant::Knightline => 1.12,
+            Variant::ClassicalPlus | Variant::Palace | Variant::Obstocean => 1.31,
+            Variant::Core | Variant::Knightline => 1.08,
             Variant::CoaIP
             | Variant::CoaIPHO
             | Variant::CoaIPRO
@@ -807,7 +807,7 @@ impl Engine {
         // optScale: percentage of timeLeft to use for this move
         // Multiply by originalTimeAdjust to prevent overspending
         let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
-            .min(0.195 * remaining_ms as f64 / time_left))
+            .min(0.203 * remaining_ms as f64 / time_left))
             * original_time_adjust
             * 0.9
             * self.game.variant.map_or(1.0, |v| v.pace())
