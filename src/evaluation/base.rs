@@ -156,6 +156,8 @@ pub trait EvaluationTracer {
     fn checkers(&mut self, _royal: PlayerColor) -> Option<&mut Checkers> {
         None
     }
+    /// The piece `between` an enemy slider and the first royal of `own`.
+    fn king_line(&mut self, _own: PlayerColor, _slider: PieceType, _between: Piece) {}
     /// Both ends of one line of a slider, `at` turning an end's coordinate into its square.
     fn slider_hits(
         &mut self,
@@ -379,11 +381,13 @@ fn ray_dist(coord: i64, base: i64) -> i64 {
 /// [`king_rays_from_indices`] that also reads the piece behind each first blocker: per
 /// royal, own pieces pinned to it (count, value / 100) and enemy discovered-check setups,
 /// an enemy piece that cannot attack down the ray with a matching enemy slider behind it.
+/// `line` gets every enemy slider's type with the piece alone between it and the royal.
 pub(crate) fn king_rays_with_tactics(
     indices: &crate::moves::SpatialIndices,
     kx: i64,
     ky: i64,
     own: PlayerColor,
+    mut line: impl FnMut(PieceType, Piece),
 ) -> (KingRays, bool, [i32; 3]) {
     use crate::attacks::{DIAG_MASK, ORTHO_MASK};
     let mut rays = [EMPTY_RAY; 8];
@@ -413,6 +417,7 @@ pub(crate) fn king_rays_with_tactics(
             {
                 return;
             }
+            line(s.piece_type(), p);
             if p.color() == own && !pt.is_royal() {
                 tac[0] += 1;
                 tac[1] += get_piece_value_base(pt).max(0);
@@ -723,7 +728,8 @@ pub fn evaluate(game: &GameState) -> i32 {
     }
     thread_local! {
         /// Kept for its allocation.
-        static HITS: Cell<crate::eval_net::SliderHits> = const { Cell::new(Vec::new()) };
+        static HITS: Cell<crate::eval_net::SliderHits> =
+            const { Cell::new(crate::eval_net::SliderHits::EMPTY) };
     }
     let mut fc = crate::eval_net::FeatureCollector {
         hits: HITS.take(),
@@ -1480,6 +1486,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     wk.x,
                                     wk.y,
                                     PlayerColor::White,
+                                    |s, p| tracer.king_line(PlayerColor::White, s, p),
                                 );
                                 king_tactics[0] = tac;
                                 (r, ring)
@@ -1506,6 +1513,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     bk.x,
                                     bk.y,
                                     PlayerColor::Black,
+                                    |s, p| tracer.king_line(PlayerColor::Black, s, p),
                                 );
                                 king_tactics[1] = tac;
                                 (r, ring)
@@ -5108,7 +5116,7 @@ mod tests {
         let mut game = GameState::new();
         game.setup_position_from_icn(icn);
         let k = game.white_royals[0];
-        king_rays_with_tactics(&game.spatial_indices, k.x, k.y, PlayerColor::White).2
+        king_rays_with_tactics(&game.spatial_indices, k.x, k.y, PlayerColor::White, |_, _| {}).2
     }
 
     #[test]

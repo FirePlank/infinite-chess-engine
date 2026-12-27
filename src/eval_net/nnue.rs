@@ -12,7 +12,7 @@
 //! any order, so this always equals a rebuild. The relation rows are added to a copy.
 
 use super::features::{FeatureCollector, TAC_NET_INPUTS, tac_net_schema_hash};
-use super::relations::{self, relation_rows};
+use super::relations;
 use super::weights::{EvalNetWeights, pad32};
 use crate::board::{Piece, PieceType, PlayerColor};
 use crate::evaluation::eval_kind::EvalKind;
@@ -182,7 +182,13 @@ pub fn for_each_feature(
             f(pawn_feature(view == PlayerColor::White, k.x, x, p, band) as usize);
         }
     }
-    for &r in &relation_rows(game, fc)[usize::from(view != PlayerColor::White)] {
+    let mut rows = relations::Rows::default();
+    relations::relation_rows(game, fc, &mut rows);
+    let mut rows = rows.list();
+    if view != PlayerColor::White {
+        relations::mirror(&mut rows);
+    }
+    for r in rows {
         f(NUM_KEPT + r as usize);
     }
     true
@@ -214,6 +220,27 @@ unsafe fn rows_avx2<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u
         }
         for (j, aj) in a.iter().enumerate() {
             _mm256_storeu_si256(p.add(j), *aj);
+        }
+    }
+}
+
+/// Adds (ADD) or subtracts the rows `feats` of the weights `w` into `acc`, wrapping like the
+/// trainer's i16 lanes.
+#[inline]
+fn add_rows<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u16]) {
+    #[cfg(target_arch = "x86_64")]
+    if super::inference::has_avx2() {
+        unsafe { rows_avx2::<ADD>(w, acc, feats) };
+        return;
+    }
+    for &f in feats {
+        let row = &w[f as usize * ACC..(f as usize + 1) * ACC];
+        for (a, &w) in acc.iter_mut().zip(row) {
+            *a = if ADD {
+                a.wrapping_add(w)
+            } else {
+                a.wrapping_sub(w)
+            };
         }
     }
 }
@@ -268,6 +295,24 @@ impl Entry {
 
 thread_local! {
     static STACK: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RELATED: std::cell::RefCell<Related> = std::cell::RefCell::new(Related::default());
+}
+
+/// The relation rows of a thread's last evaluation, summed in both views, and whose they are.
+struct Related {
+    net: Option<u8>,
+    changes: relations::Changes,
+    sum: [[i16; ACC]; 2],
+}
+
+impl Default for Related {
+    fn default() -> Self {
+        Related {
+            net: None,
+            changes: Default::default(),
+            sum: [[0; ACC]; 2],
+        }
+    }
 }
 
 pub struct Nnue {
@@ -341,25 +386,9 @@ impl Nnue {
         })
     }
 
-    /// Adds (ADD) or subtracts the weight rows of `feats` into `acc`, wrapping like the
-    /// trainer's i16 lanes.
     #[inline]
     fn rows<const ADD: bool>(&self, acc: &mut [i16; ACC], feats: &[u16]) {
-        #[cfg(target_arch = "x86_64")]
-        if super::inference::has_avx2() {
-            unsafe { rows_avx2::<ADD>(&self.ft_w, acc, feats) };
-            return;
-        }
-        for &f in feats {
-            let row = &self.ft_w[f as usize * ACC..(f as usize + 1) * ACC];
-            for (a, &w) in acc.iter_mut().zip(row) {
-                *a = if ADD {
-                    a.wrapping_add(w)
-                } else {
-                    a.wrapping_sub(w)
-                };
-            }
-        }
+        add_rows::<ADD>(&self.ft_w, acc, feats);
     }
 
     /// Rebuilds the views not `done` from every piece, in one pass over the board.
@@ -466,6 +495,30 @@ impl Nnue {
         })
     }
 
+    /// Adds the relation rows of `game` to both views.
+    fn add_relations(&self, game: &GameState, fc: &FeatureCollector, acc: &mut [[i16; ACC]; 2]) {
+        RELATED.with_borrow_mut(|Related { net, changes, sum }| {
+            let fresh = *net != Some(self.id);
+            if fresh {
+                *net = Some(self.id);
+                *sum = [[0; ACC]; 2];
+            }
+            changes.update(game, fc, fresh);
+            for (view, (a, s)) in acc.iter_mut().zip(sum).enumerate() {
+                if view == 1 {
+                    relations::mirror(&mut changes.added);
+                    relations::mirror(&mut changes.gone);
+                }
+                let w = &self.ft_w[NUM_KEPT * ACC..];
+                add_rows::<true>(w, s, &changes.added);
+                add_rows::<false>(w, s, &changes.gone);
+                for (a, &s) in a.iter_mut().zip(s.iter()) {
+                    *a = a.wrapping_add(s);
+                }
+            }
+        });
+    }
+
     /// Side-to-move score in centipawns, or None when a side has no royal.
     pub fn evaluate(&self, game: &GameState, fc: &FeatureCollector) -> Option<i32> {
         self.evaluate_dense(game, Some(fc), &super::net_inputs(game, fc, DENSE, true))
@@ -483,10 +536,7 @@ impl Nnue {
         };
         let mut acc = self.accumulators(game, [(wk.x, wk.y), (bk.x, bk.y)]);
         if let Some(fc) = fc {
-            for (a, rows) in acc.iter_mut().zip(&mut relation_rows(game, fc)) {
-                rows.iter_mut().for_each(|r| *r += NUM_KEPT as u16);
-                self.rows::<true>(a, rows);
-            }
+            self.add_relations(game, fc, &mut acc);
         }
         let mut x = [0i16; pad32(HEAD_IN)];
         x[..DENSE].copy_from_slice(&dense[..DENSE]);
@@ -569,6 +619,13 @@ pub fn variant_nnue(kind: EvalKind) -> Option<(&'static Nnue, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shipped_net_loads() {
+        assert!(NNUE.is_some());
+        assert!(variant_nnue(EvalKind::Chess).is_some());
+        assert!(variant_nnue(EvalKind::Obstocean).is_some());
+    }
 
     #[test]
     fn buckets_cover_the_axis() {

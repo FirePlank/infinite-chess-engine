@@ -1045,6 +1045,7 @@ pub fn evaluate_traced<S: VariantSink>(game: &GameState, sink: &mut S) -> i32 {
                                     k.x,
                                     k.y,
                                     color,
+                                    |_, _| {},
                                 );
                                 tac[side] = t;
                                 shelter[side] = base::evaluate_king_shelter(

@@ -3,7 +3,7 @@
 //! the vector for training export and for inference, so they cannot disagree;
 //! `schema_hash` seals the layout into the weights file.
 
-use crate::board::{PieceType, PlayerColor};
+use crate::board::{Piece, PieceType, PlayerColor};
 use crate::evaluation::base::Checkers;
 use crate::evaluation::base::EvaluationTracer;
 use crate::game::GameState;
@@ -399,6 +399,11 @@ impl EvaluationTracer for FeatureCollector {
     #[inline]
     fn checkers(&mut self, royal: PlayerColor) -> Option<&mut Checkers> {
         Some(&mut self.checkers[usize::from(royal != PlayerColor::White)])
+    }
+
+    #[inline]
+    fn king_line(&mut self, own: PlayerColor, slider: PieceType, between: Piece) {
+        self.hits.add_between(own, slider, between);
     }
 
     #[inline]

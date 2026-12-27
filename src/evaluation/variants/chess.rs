@@ -856,7 +856,7 @@ pub fn evaluate_traced<S: VariantSink>(game: &GameState, sink: &mut S) -> i32 {
         sink.set(base + 10, ct(w_king_danger));
         sink.set(base + 11, ct(b_king_danger));
         let tac = |k: Coordinate, own| {
-            crate::evaluation::base::king_rays_with_tactics(&game.spatial_indices, k.x, k.y, own).2
+            crate::evaluation::base::king_rays_with_tactics(&game.spatial_indices, k.x, k.y, own, |_, _| {}).2
         };
         let (wt, bt) = (
             tac(white_king, PlayerColor::White),
