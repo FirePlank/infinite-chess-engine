@@ -493,7 +493,7 @@ impl Nnue {
                 let share = share(game);
                 let v = (hce * (100 - share) + nn * share) / 100;
                 // The further the two halves disagree, the less the score counts.
-                (v as i64 * (2000 - (hce - nn).abs().min(600)) as i64 / 2000) as i32
+                (v as i64 * (100_000 - crate::search::params::t_cplx() * (hce - nn).abs().min(600)) as i64 / 100_000) as i32
             }
             None => hce,
         }
