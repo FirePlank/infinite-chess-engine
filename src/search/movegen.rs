@@ -3,7 +3,6 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
-use super::params::{t_att, t_c_att, t_c_hist, t_c_quiet, t_c_see};
 use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
@@ -654,7 +653,7 @@ impl StagedMoveGen {
             let history_score =
                 searcher.history[crate::search::hist_color(m.piece.color())][pt_idx][hist_idx];
 
-            10 * (victim_val + promo_gain) - attacker_val * t_c_att() + (cap_hist / t_c_hist()) + (history_score / t_c_quiet())
+            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / 8) + (history_score / 8)
         } else if game.is_en_passant(m) {
             // The victim sits beside m.to, not on it, so the branch above scores a
             // real pawn capture as 0 and sorts it below every other capture.
@@ -840,9 +839,9 @@ impl StagedMoveGen {
                 let weight = if let Some(sq) = best_sq
                     && !self.square_attacked_memo(game, &sq, &self.memo_victim, m.piece.color())
                 {
-                    t_att() * 23 / 18
+                    23
                 } else {
-                    t_att()
+                    18
                 };
                 score += (best_vv * weight).min(36000);
             }
@@ -1292,7 +1291,7 @@ impl StagedMoveGen {
                                 .get_piece(sm.m.to.x, sm.m.to.y)
                                 .is_some_and(|p| p.piece_type().is_neutral_type());
 
-                        if !neutral_take && super::see_ge(game, &sm.m, t_c_see()) {
+                        if !neutral_take && super::see_ge(game, &sm.m, -18) {
                             self.cur += 1;
                             return Some(sm.m);
                         } else {

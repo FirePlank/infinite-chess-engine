@@ -206,15 +206,15 @@ impl Variant {
             | Variant::Obstocean
             | Variant::DoubleKingClassical
             | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => crate::search::params::t_pace_q() as f64 / 100.0,
-            Variant::Core | Variant::Knightline => crate::search::params::t_pace_m() as f64 / 100.0,
+            | Variant::AllPiecesClassical => 1.3,
+            Variant::Core | Variant::Knightline => 1.15,
             Variant::CoaIP
             | Variant::CoaIPHO
             | Variant::CoaIPRO
             | Variant::CoaIPNO
             | Variant::Standarch
-            | Variant::ScatteredLeapers => crate::search::params::t_pace_s() as f64 / 100.0,
-            _ => crate::search::params::t_pace_m() as f64 / 110.0,
+            | Variant::ScatteredLeapers => 0.7,
+            _ => 1.0,
         }
     }
 
@@ -761,9 +761,9 @@ impl Engine {
         // assumption (32k-corpus median 224 plies); assuming too few remain front-loads
         // the clock, decaying 9.5s to 1.4s with no recovery.
         let centi_mtg: i64 = if scaled_time >= 1000 {
-            crate::search::params::t_mtg() as i64 * 100
+            11200 // 112 moves * 100
         } else {
-            ((scaled_time as f64) * crate::search::params::t_mtg() as f64 / 10.0) as i64
+            ((scaled_time as f64) * 11.2) as i64
         };
         let centi_mtg = centi_mtg.max(100); // At least 1 move expected
 
@@ -800,7 +800,7 @@ impl Engine {
 
         // optScale: percentage of timeLeft to use for this move
         // Multiply by originalTimeAdjust to prevent overspending
-        let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(crate::search::params::t_plyexp() as f64 / 1000.0) * 63_f64.powf(0.461073 - crate::search::params::t_plyexp() as f64 / 1000.0) * opt_constant)
+        let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
             .min(0.213035 * remaining_ms as f64 / time_left))
             * original_time_adjust
             * 0.9

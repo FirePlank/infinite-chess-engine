@@ -1,9 +1,9 @@
 {
-  "name": "fact7",
-  "old": "de777f9e66bdeb081ca41feb27f1069c603d124f",
-  "games": 26000,
+  "name": "700_time_pace",
+  "old": "0f7adf22f65d93cf12076619f190de3b87618c26",
+  "games": 6000,
   "shards": 38,
-  "variants": "Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers,Chess,Obstocean",
+  "variants": "site",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,

@@ -386,7 +386,7 @@ impl LocalTranspositionTable {
                     };
 
                     if params.flag == TTFlag::Exact
-                        || (params.depth as i32 + pv_bonus) > (e.depth as i32 - crate::search::params::t_tt_keep())
+                        || (params.depth as i32 + pv_bonus) > (e.depth as i32 - 4)
                         || e.relative_age(self.generation) != 0
                     {
                         let old_move_data = e.move_data;
