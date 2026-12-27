@@ -41,7 +41,7 @@ pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent: less with every piece chess does not
 /// have, since it has seen far fewer of each, down to 76.
 pub fn share(game: &GameState) -> i32 {
-    (crate::search::params::t_share_top() - super::features::unusual_pieces(game) * 3 / 2).max(crate::search::params::t_share_low())
+    (85 - super::features::unusual_pieces(game) * 3 / 2).max(76)
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
