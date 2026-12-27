@@ -100,23 +100,11 @@ macro_rules! search_params {
 
             $(#[$meta])*
             #[cfg(not(any(feature = "param_tuning", feature = "search_tuning")))]
-            #[inline(always)]
-            pub fn $name() -> $ty {
-                cells::$name.load(std::sync::atomic::Ordering::Relaxed) as $ty
+            #[inline]
+            pub const fn $name() -> $ty {
+                $default
             }
         )*
-
-        #[allow(non_upper_case_globals)]
-        mod cells {
-            $(pub static $name: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new($default as i32);)*
-        }
-
-        fn cell(name: &str) -> &'static std::sync::atomic::AtomicI32 {
-            match name {
-                $(stringify!($name) => &cells::$name,)*
-                _ => panic!("no setting {name}"),
-            }
-        }
 
         pub const TUNABLE_PARAM_SPECS: &[SearchParamSpec] = &[
             $(
@@ -208,40 +196,6 @@ search_params! {
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
     delta_margin: i32 = 306 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
-    r_qs_check: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_pc_store: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_ttcut_bonus: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_rfp_graded: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_fut_tt: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    r_cap_first_lmr: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_tempo: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_pawn: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_cont: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_rfp_corr: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_worse: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_impr: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_raz_base: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_pv: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_ttlow: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_cutnott: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_ttdeep: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_se_ttpv: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_asp_score: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_nmp_verify: i32 = 16 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_root_r: i32 = 2 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_cplx: i32 = 50 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_hist_prune: i32 = 4600 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_hist_depth: i32 = 2500 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_fut_nobest: i32 = 155 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lmp_open: i32 = 500 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_min: i32 = 26 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_corr_lm: i32 = 20 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_capbonus: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_off: i32 = -400 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_nonimp: i32 = 1024 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_lead: i32 = 50 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_p_class: i32 = 150 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_ttmh: i32 = 100 => (-100000, 100000, 1.0, 0.002, "tuned");
 }
 
 // Fixed ordering offsets, never tuned.
@@ -279,70 +233,6 @@ fn rewrite_row(line: &str, new_default: &impl Fn(&str) -> Option<i64>) -> Option
     let end = rest.find(" =>").or_else(|| rest.find(';'))?;
     rest[..end].trim().replace('_', "").parse::<i64>().ok()?;
     Some(format!("{head} = {value}{}", &rest[end..]))
-}
-
-/// (name, value when up, value when down); setting i goes up for the side whose bit i is set.
-const FACTORS: &[(&str, i32, i32)] = &[
-    ("r_qs_check", 1, 0),
-    ("r_pc_store", 1, 0),
-    ("r_ttcut_bonus", 1, 0),
-    ("r_rfp_graded", 1, 0),
-    ("r_fut_tt", 1, 0),
-    ("r_cap_first_lmr", 1, 0),
-    ("t_tempo", 6, -6),
-    ("t_corr_pawn", 22, 0),
-    ("t_corr_cont", 22, 0),
-    ("t_rfp_corr", 60, 0),
-    ("t_worse", 30, -30),
-    ("t_impr", 25, -25),
-    ("t_raz_base", 150, -100),
-    ("t_l_pv", 700, -700),
-    ("t_l_ttlow", 800, 0),
-    ("t_l_cutnott", 1000, 0),
-    ("t_l_ttdeep", 500, -500),
-    ("t_se_ttpv", 3, -2),
-    ("t_asp_score", 10, 0),
-    ("t_nmp_verify", 24, 11),
-    ("rfp_improving_mult", 2300, 1300),
-    ("rfp_worsening_mult", 500, 0),
-    ("rfp_mult_tt", 122, 88),
-    ("rfp_mult_no_tt", 90, 56),
-    ("t_root_r", 3, 1),
-    ("t_cplx", 100, 10),
-    ("aspiration_window", 33, 18),
-    ("history_bonus_cap", 2000, 1200),
-    ("probcut_margin", 225, 145),
-    ("see_capture_linear", 260, 160),
-    ("t_hist_prune", 5800, 3600),
-    ("t_hist_depth", 3200, 1950),
-    ("t_fut_nobest", 210, 105),
-    ("t_lmp_open", 620, 410),
-    ("t_corr_min", 35, 18),
-    ("t_corr_lm", 28, 13),
-    ("t_capbonus", 150, 65),
-    ("t_l_off", -150, -650),
-    ("t_l_nonimp", 1400, 650),
-    ("t_lead", 80, 25),
-    ("t_p_class", 185, 120),
-    ("t_ttmh", 160, 60),
-];
-
-pub fn factor_bit(seed: u64, i: usize) -> bool {
-    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-    (z ^ (z >> 31)) & 1 == 1
-}
-
-/// TUNE=<seed>:<+|-> sets every factor to one of its two values; the other side gets the opposite ones.
-pub fn init_from_env() {
-    let Ok(v) = std::env::var("TUNE") else { return };
-    let (seed, side) = v.split_once(':').expect("TUNE=<seed>:<+|->");
-    let seed: u64 = seed.parse().expect("seed");
-    for (i, &(name, up, down)) in FACTORS.iter().enumerate() {
-        let v = if factor_bit(seed, i) == (side == "+") { up } else { down };
-        cell(name).store(v, std::sync::atomic::Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]

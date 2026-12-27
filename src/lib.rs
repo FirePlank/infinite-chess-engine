@@ -203,7 +203,7 @@ impl Variant {
             | Variant::Chess
             | Variant::DoubleKingClassical
             | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => crate::search::params::t_p_class() as f64 / 100.0,
+            | Variant::AllPiecesClassical => 1.5,
             Variant::ClassicalPlus | Variant::Palace | Variant::Obstocean => 1.31,
             Variant::Core | Variant::Knightline => 1.08,
             Variant::CoaIP
@@ -802,7 +802,7 @@ impl Engine {
         } else {
             (clock.btime as f64, clock.wtime as f64)
         };
-        let lead = 1.0 + crate::search::params::t_lead() as f64 / 100.0 * (own - other) / (own + other).max(1.0);
+        let lead = 1.0 + 0.5 * (own - other) / (own + other).max(1.0);
 
         // optScale: percentage of timeLeft to use for this move
         // Multiply by originalTimeAdjust to prevent overspending
