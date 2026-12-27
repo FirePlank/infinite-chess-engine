@@ -1,9 +1,9 @@
 {
-  "name": "fact11",
-  "old": "e52eb031",
-  "games": 26000,
+  "name": "702_settings_4",
+  "old": "fbe97bcb",
+  "games": 6000,
   "shards": 38,
-  "variants": "Classical,Confined_Classical,Classical_Plus,Core,CoaIP,CoaIP_HO,CoaIP_RO,CoaIP_NO,Palace,Pawndard,Standarch,Space_Classic,Space,Knightline,Scattered_Leapers,Chess,Obstocean",
+  "variants": "site",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
