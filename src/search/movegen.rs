@@ -3,6 +3,7 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
+use super::params::{t_c_see, t_cw_two};
 use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
@@ -752,13 +753,13 @@ impl StagedMoveGen {
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
         let cur_to_hash = hash_coord_16(m.to.x, m.to.y);
 
-        const CONT_WEIGHTS: [i32; 3] = [1024, 640, 410];
+        let cont_weights: [i32; 3] = [1024, t_cw_two(), 410];
         for &(idx, prev_cap, prev_ic, prev_piece, prev_to_h) in &self.cont_history_indices {
             // Access: cont_history[idx][prev_cap][prev_ic][prev_piece][prev_to_h][cur_from_hash][cur_to_hash]
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
             let val = searcher.cont_history[slot][prev_cap][prev_ic][prev_piece][prev_to_h]
                 [cur_from_hash][cur_to_hash] as i32;
-            score += (val * CONT_WEIGHTS[idx]) / 1024;
+            score += (val * cont_weights[idx]) / 1024;
         }
 
         let gives_check = Self::move_gives_check_fast(game, m);
@@ -1291,7 +1292,7 @@ impl StagedMoveGen {
                                 .get_piece(sm.m.to.x, sm.m.to.y)
                                 .is_some_and(|p| p.piece_type().is_neutral_type());
 
-                        if !neutral_take && super::see_ge(game, &sm.m, -18) {
+                        if !neutral_take && super::see_ge(game, &sm.m, t_c_see()) {
                             self.cur += 1;
                             return Some(sm.m);
                         } else {

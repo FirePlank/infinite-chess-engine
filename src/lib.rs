@@ -199,22 +199,20 @@ impl Variant {
         match self {
             Variant::Classical
             | Variant::ConfinedClassical
-            | Variant::ClassicalPlus
             | Variant::SpaceClassic
-            | Variant::Palace
-            | Variant::Chess
-            | Variant::Obstocean
             | Variant::DoubleKingClassical
-            | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => 1.55,
-            Variant::Core | Variant::Knightline => 1.2,
+            | Variant::AllPiecesClassical => crate::search::params::t_p_class() as f64 / 100.0,
+            Variant::Chess | Variant::DoubleKingChess => crate::search::params::t_p_chess() as f64 / 100.0,
+            Variant::ClassicalPlus => crate::search::params::t_p_plus() as f64 / 100.0,
+            Variant::Palace | Variant::Obstocean => crate::search::params::t_p_palobs() as f64 / 100.0,
+            Variant::Core | Variant::Knightline => crate::search::params::t_p_core() as f64 / 100.0,
             Variant::CoaIP
             | Variant::CoaIPHO
             | Variant::CoaIPRO
-            | Variant::CoaIPNO
-            | Variant::Standarch
-            | Variant::ScatteredLeapers => 0.85,
-            _ => 1.0,
+            | Variant::CoaIPNO => crate::search::params::t_p_coaip() as f64 / 100.0,
+            Variant::Standarch
+            | Variant::ScatteredLeapers => crate::search::params::t_p_stand() as f64 / 100.0,
+            _ => crate::search::params::t_p_open() as f64 / 100.0,
         }
     }
 
@@ -752,7 +750,7 @@ impl Engine {
         // Calculates optimal and maximum thinking time based on remaining budget.
 
         // Move overhead for communication latency
-        let move_overhead: u64 = 50;
+        let move_overhead: u64 = if std::env::var("SHORT").is_ok() { 5 } else { 50 };
 
         // Calculate scaled time (remaining time minus one move overhead)
         let scaled_time = remaining_ms.saturating_sub(move_overhead);
@@ -761,9 +759,9 @@ impl Engine {
         // assumption (32k-corpus median 224 plies); assuming too few remain front-loads
         // the clock, decaying 9.5s to 1.4s with no recovery.
         let centi_mtg: i64 = if scaled_time >= 1000 {
-            13000 // 130 moves * 100
+            crate::search::params::t_mtg() as i64 * 100
         } else {
-            ((scaled_time as f64) * 13.0) as i64
+            ((scaled_time as f64) * crate::search::params::t_mtg() as f64 / 10.0) as i64
         };
         let centi_mtg = centi_mtg.max(100); // At least 1 move expected
 
@@ -800,15 +798,20 @@ impl Engine {
 
         // optScale: percentage of timeLeft to use for this move
         // Multiply by originalTimeAdjust to prevent overspending
-        let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
-            .min(0.213035 * remaining_ms as f64 / time_left))
+        let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(crate::search::params::t_plyexp() as f64 / 1000.0) * 63_f64.powf(0.461073 - crate::search::params::t_plyexp() as f64 / 1000.0) * opt_constant)
+            .min(crate::search::params::t_optcap() as f64 / 1000.0 * remaining_ms as f64 / time_left))
             * original_time_adjust
             * 0.9
-            * self.game.variant.map_or(1.0, |v| v.pace());
+            * self.game.variant.map_or(1.0, |v| v.pace())
+            * {
+                // Ahead on the clock, a move may cost more.
+                let (own, other) = if self.game.turn == PlayerColor::White { (clock.wtime, clock.btime) } else { (clock.btime, clock.wtime) };
+                1.0 + crate::search::params::t_lead() as f64 / 100.0 * (own as f64 - other as f64) / (own + other).max(1) as f64
+            };
 
         // maxScale: multiplier from optimum to maximum
         // Stockfish caps the whole sum, not just the constant.
-        let max_scale = (max_constant + ply / 11.9847).min(6.67704);
+        let max_scale = (max_constant + ply / 11.9847).min(6.67704) * crate::search::params::t_maxmult() as f64 / 100.0;
 
         // Calculate optimum and maximum allocations
         let optimum = (opt_scale * time_left) as u64;
