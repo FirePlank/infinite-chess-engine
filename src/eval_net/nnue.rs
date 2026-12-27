@@ -39,9 +39,9 @@ const ACC_SHIFT: u32 = 2;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent: less with every piece chess does not
-/// have, since it has seen far fewer of each, down to 77.
+/// have, since it has seen far fewer of each, down to 60.
 pub fn share(game: &GameState) -> i32 {
-    (83 - super::features::unusual_pieces(game) * 3 / 2).max(77)
+    (72 - super::features::unusual_pieces(game) * 3 / 2).max(60)
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";

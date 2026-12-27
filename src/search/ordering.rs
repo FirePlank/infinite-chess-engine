@@ -9,6 +9,7 @@ use super::params::{
 };
 
 /// Low-ply history table size for moves at shallow depths
+pub const LOW_PLY_HISTORY_SIZE: usize = crate::search::LOW_PLY_HISTORY_SIZE;
 
 /// Score a single move for ordering purposes.
 /// Returns higher score for better moves.
@@ -57,8 +58,8 @@ pub fn score_move(
         let is_winning = super::see_ge(game, m, see_winning_threshold());
 
         // Capture history
-        let cap_hist = searcher.capture_history[m.piece.piece_type() as usize]
-            [crate::search::capto(victim_type as usize, &m.to)];
+        let cap_hist =
+            searcher.capture_history[m.piece.piece_type() as usize][victim_type as usize];
 
         score += mvv_lva + (cap_hist / 8);
         if is_winning {
@@ -138,6 +139,12 @@ pub fn score_move(
             if let Some(promo) = m.promotion {
                 let attacker_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
                 score += 10 * (game.get_piece_value(promo, m.piece.color()) - attacker_val);
+            }
+
+            // Low-ply history bonus (same index as the writer and the staged picker).
+            if ply < LOW_PLY_HISTORY_SIZE {
+                let move_hash = crate::search::low_ply_key(m);
+                score += 8 * searcher.low_ply_history[ply][move_hash] / (1 + ply as i32);
             }
         }
     }
@@ -221,8 +228,7 @@ fn capture_sort_key(searcher: &Searcher, game: &GameState, m: &Move) -> i32 {
     let promo_gain = m.promotion.map_or(0, |pt| {
         game.get_piece_value(pt, attacker_color) - attacker_val
     });
-    let cap_hist = searcher.capture_history[m.piece.piece_type() as usize]
-        [crate::search::capto(victim_type as usize, &m.to)];
+    let cap_hist = searcher.capture_history[m.piece.piece_type() as usize][victim_type as usize];
     (victim_val + promo_gain) * 10 - attacker_val + (cap_hist / 8)
 }
 

@@ -193,29 +193,6 @@ impl Variant {
         }
     }
 
-    /// How fast to spend the clock: more where games are usually decided by move 35, less
-    /// where the decision comes around move 70.
-    fn pace(&self) -> f64 {
-        match self {
-            Variant::Classical
-            | Variant::ConfinedClassical
-            | Variant::SpaceClassic
-            | Variant::Chess
-            | Variant::DoubleKingClassical
-            | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => 1.5,
-            Variant::ClassicalPlus | Variant::Palace | Variant::Obstocean => 1.35,
-            Variant::Core | Variant::Knightline => 1.12,
-            Variant::CoaIP
-            | Variant::CoaIPHO
-            | Variant::CoaIPRO
-            | Variant::CoaIPNO
-            | Variant::Standarch
-            | Variant::ScatteredLeapers => 0.77,
-            _ => 0.92,
-        }
-    }
-
     pub fn get_default_bounds(&self) -> (i64, i64, i64, i64) {
         match self {
             Variant::Chess => (1, 8, 1, 8),
@@ -759,9 +736,9 @@ impl Engine {
         // assumption (32k-corpus median 224 plies); assuming too few remain front-loads
         // the clock, decaying 9.5s to 1.4s with no recovery.
         let centi_mtg: i64 = if scaled_time >= 1000 {
-            12000 // 120 moves * 100
+            11200 // 112 moves * 100
         } else {
-            ((scaled_time as f64) * 12.0) as i64
+            ((scaled_time as f64) * 11.2) as i64
         };
         let centi_mtg = centi_mtg.max(100); // At least 1 move expected
 
@@ -796,22 +773,12 @@ impl Engine {
                 0.0
             };
 
-        // A move may cost more when ahead on the clock, and less when behind.
-        let (own, other) = if self.game.turn == PlayerColor::White {
-            (clock.wtime as f64, clock.btime as f64)
-        } else {
-            (clock.btime as f64, clock.wtime as f64)
-        };
-        let lead = 1.0 + 0.5 * (own - other) / (own + other).max(1.0);
-
         // optScale: percentage of timeLeft to use for this move
         // Multiply by originalTimeAdjust to prevent overspending
         let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
-            .min(0.195 * remaining_ms as f64 / time_left))
+            .min(0.213035 * remaining_ms as f64 / time_left))
             * original_time_adjust
-            * 0.9
-            * self.game.variant.map_or(1.0, |v| v.pace())
-            * lead;
+            * 0.94;
 
         // maxScale: multiplier from optimum to maximum
         // Stockfish caps the whole sum, not just the constant.

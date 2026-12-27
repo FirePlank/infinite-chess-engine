@@ -1,10 +1,10 @@
 {
-  "name": "702_settings_4",
-  "old": "fbe97bcb",
-  "games": 6000,
+  "name": "v900_vs_main_40s",
+  "old": "e52eb031",
+  "games": 2400,
   "shards": 38,
   "variants": "site",
-  "tc": "10+0.1",
+  "tc": "40+0.4",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 1000
