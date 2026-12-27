@@ -6,12 +6,12 @@ use crate::search::params::{
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
-    lmr_divisor, lmr_min_depth, lmr_min_moves, lmr_tt_history_thresh, low_depth_probcut_margin,
-    nmp_base, nmp_depth_mult, nmp_min_depth, nmp_reduction_base, nmp_reduction_div,
-    pawn_history_bonus_scale, pawn_history_malus_scale, probcut_depth_sub, probcut_divisor,
-    probcut_improving, probcut_margin, probcut_min_depth, razoring_quad, rfp_improving_mult,
-    rfp_max_depth, rfp_mult_no_tt, rfp_mult_tt, rfp_worsening_mult, see_capture_hist_div,
-    see_capture_linear, see_quiet_quad,
+    lmr_divisor, lmr_min_depth, lmr_min_moves, low_depth_probcut_margin, nmp_base, nmp_depth_mult,
+    nmp_min_depth, nmp_reduction_base, nmp_reduction_div, pawn_history_bonus_scale,
+    pawn_history_malus_scale, probcut_depth_sub, probcut_divisor, probcut_improving,
+    probcut_margin, probcut_min_depth, razoring_quad, rfp_improving_mult, rfp_max_depth,
+    rfp_mult_no_tt, rfp_mult_tt, rfp_worsening_mult, see_capture_hist_div, see_capture_linear,
+    see_quiet_quad,
 };
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 // For web WASM (browser), use js_sys::Date for timing
@@ -320,9 +320,6 @@ pub const CORRHIST_WEIGHT_SCALE: i32 = 256; // Weight scaling for updates
 
 // Low Ply History constants:
 // Tracks which moves were successful at low plies (near root)
-pub const LOW_PLY_HISTORY_SIZE: usize = 4; // Only track first 4 plies
-pub const LOW_PLY_HISTORY_ENTRIES: usize = 4096; // Move hash entries per ply
-pub const LOW_PLY_HISTORY_MASK: usize = LOW_PLY_HISTORY_ENTRIES - 1;
 
 // Pawn History constants:
 // Tracks successful moves under specific pawn structures.
@@ -425,11 +422,16 @@ pub(crate) fn init_shared_tt() {
 /// Indexed by [depth][moves_searched].
 static LMR_TABLE: OnceLock<[[i32; 256]; MAX_PLY]> = OnceLock::new();
 
-/// Low-ply history key: destination and piece. The first plies revisit nearly the same
-/// positions, so the generalising aliasing deeper tables want only costs precision here.
+/// Column of the capture history: the victim and its square.
 #[inline(always)]
-pub(crate) fn low_ply_key(m: &Move) -> usize {
-    (hash_move_dest(m) | ((m.piece.piece_type() as usize & 15) << 8)) & LOW_PLY_HISTORY_MASK
+pub(crate) fn capto(victim: usize, to: &crate::board::Coordinate) -> usize {
+    victim | hash_coord_16(to.x, to.y) << 5
+}
+
+/// Key of the from-to history.
+#[inline(always)]
+pub(crate) fn from_to_key(m: &Move) -> usize {
+    (hash_move_from(m) << 4 ^ hash_move_dest(m) * 7) & 4095
 }
 
 /// Side index for the quiet-history tables. PlayerColor is Neutral=0/White=1/Black=2
@@ -441,6 +443,12 @@ fn hist_color(color: crate::board::PlayerColor) -> usize {
 
 #[inline]
 fn get_lmr(depth: usize, moves: usize) -> i32 {
+    get_lmr_fine(depth, moves) >> 10
+}
+
+/// The base late-move reduction in 1/1024 ply.
+#[inline]
+fn get_lmr_fine(depth: usize, moves: usize) -> i32 {
     let table = LMR_TABLE.get_or_init(|| {
         let mut table = [[0; 256]; MAX_PLY];
         let divisor = lmr_divisor() as f32;
@@ -452,7 +460,7 @@ fn get_lmr(depth: usize, moves: usize) -> i32 {
                 }
 
                 let reduction = 1.0 + (m as f32).ln() * (d as f32).ln() / divisor;
-                *entry = reduction as i32;
+                *entry = (reduction * 1024.0) as i32;
             }
         }
         table
@@ -462,7 +470,7 @@ fn get_lmr(depth: usize, moves: usize) -> i32 {
     if moves >= 256 {
         let divisor = lmr_divisor() as f32;
         let reduction = 1.0 + (moves as f32).ln() * (depth as f32).ln() / divisor;
-        return reduction as i32;
+        return (reduction * 1024.0) as i32;
     }
 
     // depth can exceed MAX_PLY-1 after post-cap `depth += 1` bumps (hindsight
@@ -1077,9 +1085,12 @@ pub struct Searcher {
     // History heuristic [piece_type][to_square_hash]
     pub history: Box<[[[i32; 256]; 32]; 2]>,
 
-    // Capture history [moving_piece_type][captured_piece_type], ordering captures
-    // beyond pure MVV-LVA.
-    pub capture_history: Box<[[i32; 32]; 32]>,
+    // Capture history [moving_piece_type][captured_piece_type and its square, see `capto`],
+    // ordering captures beyond pure MVV-LVA.
+    pub capture_history: Box<[[i32; 512]; 32]>,
+
+    /// Quiet history [side][hash of from and to square].
+    pub from_to_history: Box<[[i32; 4096]; 2]>,
 
     // Countermove heuristic [prev_from_hash][prev_to_hash] -> (piece_type, to_x, to_y)
     // Stores the move that refuted the previous move (for quiet beta cutoffs).
@@ -1184,11 +1195,7 @@ pub struct Searcher {
     // Stacks to track node state for history updates
     pub in_check_history: Vec<bool>,
     pub capture_history_stack: Vec<bool>,
-    /// Victim type of the capture made at each ply; read only where that ply's
-    /// capture flag is set.
-    pub captured_type_stack: Vec<u8>,
     pub tt_pv_stack: Vec<bool>,
-    pub stat_score_stack: Vec<i32>,
 
     /// TT Move History: tracks reliability of TT moves.
     /// Positive values = TT moves tend to be best moves.
@@ -1208,10 +1215,6 @@ pub struct Searcher {
     /// Draw aversion in centipawns. Zero for analysis, so review scores stay
     /// objective rather than inheriting play's preference for keeping games alive.
     pub contempt: i32,
-
-    /// `[ply][move_hash] -> score` for the first 4 plies from the root, boosting the
-    /// ordering of moves that worked near the root.
-    pub low_ply_history: Box<[[i32; LOW_PLY_HISTORY_ENTRIES]; LOW_PLY_HISTORY_SIZE]>,
 
     /// Pawn History: [pawn_hash % SIZE][piece_type][to_hash]
     /// Tracks successful moves under specific pawn structure hashes.
@@ -1279,7 +1282,7 @@ impl Searcher {
             },
             capture_history: unsafe {
                 Box::from_raw(
-                    Box::into_raw(vec![0i32; 32 * 32].into_boxed_slice()) as *mut [[i32; 32]; 32]
+                    Box::into_raw(vec![0i32; 32 * 512].into_boxed_slice()) as *mut [[i32; 512]; 32]
                 )
             },
             countermoves: unsafe {
@@ -1289,11 +1292,9 @@ impl Searcher {
             },
             in_check_history: vec![false; MAX_PLY],
             capture_history_stack: vec![false; MAX_PLY],
-            captured_type_stack: vec![u8::MAX; MAX_PLY],
             tt_pv_stack: vec![false; MAX_PLY],
             prev_move_stack: vec![(0, 0); MAX_PLY],
             eval_stack: vec![0; MAX_PLY],
-            stat_score_stack: vec![0; MAX_PLY],
             best_move_root: None,
             prev_score: 0,
             noise_amp: 0,
@@ -1340,18 +1341,13 @@ impl Searcher {
                 )
             },
             lastmove_corrhist: Box::new([[0; LASTMOVE_CORRHIST_SIZE]; 2]),
+            from_to_history: Box::new([[0; 4096]; 2]),
             tt_move_history: 0,
             reduction_stack: vec![0; MAX_PLY],
             move_count_stack: vec![0; MAX_PLY],
             cutoff_cnt: vec![0; MAX_PLY + 2], // +2 for (ply+2) access pattern
             move_rule_limit: 100,             // Default, will be updated from GameState
             contempt: CONTEMPT,
-            low_ply_history: unsafe {
-                Box::from_raw(Box::into_raw(
-                    vec![0i32; LOW_PLY_HISTORY_ENTRIES * LOW_PLY_HISTORY_SIZE].into_boxed_slice(),
-                )
-                    as *mut [[i32; LOW_PLY_HISTORY_ENTRIES]; LOW_PLY_HISTORY_SIZE])
-            },
             plies_from_null: unsafe {
                 Box::from_raw(
                     Box::into_raw(vec![255u8; MAX_PLY].into_boxed_slice()) as *mut [u8; MAX_PLY]
@@ -1450,31 +1446,26 @@ impl Searcher {
         // Hits against the cleared TT carry no information.
         self.tt_move_history = 0;
 
-        // Reset StatScore stack
-        self.stat_score_stack.fill(0);
-
         // Age history between searches, or credit earned in the opening still
         // counts at full weight hundreds of plies later.
         for side in self.history.iter_mut() {
             for piece in side.iter_mut() {
                 for v in piece.iter_mut() {
-                    *v = *v * 729 / 1024;
+                    *v = *v * 850 / 1024;
                 }
             }
         }
 
-        // Capture history has the same staleness problem and is only 4 KB, so the
-        // pass is free next to the 64 KB main table above.
-        for victim in self.capture_history.iter_mut() {
-            for v in victim.iter_mut() {
-                *v = *v * 729 / 1024;
+        for side in self.from_to_history.iter_mut() {
+            for v in side.iter_mut() {
+                *v = *v * 850 / 1024;
             }
         }
-
-        // Fill lowPlyHistory with 97 at the start of iterative deepening
-        // (not 0, to give a small positive bias to moves that haven't been seen)
-        for row in self.low_ply_history.iter_mut() {
-            row.fill(97);
+        // Capture history has the same staleness problem.
+        for victim in self.capture_history.iter_mut() {
+            for v in victim.iter_mut() {
+                *v = *v * 850 / 1024;
+            }
         }
     }
 
@@ -1520,6 +1511,9 @@ impl Searcher {
             }
         }
 
+        for side in self.from_to_history.iter_mut() {
+            side.fill(0);
+        }
         for row in self.capture_history.iter_mut() {
             for val in row.iter_mut() {
                 *val = 0;
@@ -1552,10 +1546,6 @@ impl Searcher {
             row.fill(0);
         }
         for row in self.lastmove_corrhist.iter_mut() {
-            row.fill(0);
-        }
-
-        for row in self.low_ply_history.iter_mut() {
             row.fill(0);
         }
 
@@ -1705,10 +1695,16 @@ impl Searcher {
     /// Gravity-style capture-history update (mirrors `update_history`), clamped to
     /// [-history_max_gravity, history_max_gravity]. Indexed by mover and victim type.
     #[inline]
-    pub fn update_capture_history(&mut self, piece: PieceType, victim: PieceType, bonus: i32) {
+    pub fn update_capture_history(
+        &mut self,
+        piece: PieceType,
+        victim: PieceType,
+        to: &crate::board::Coordinate,
+        bonus: i32,
+    ) {
         let max_h = params::history_max_gravity();
         let clamped = bonus.clamp(-max_h, max_h);
-        let entry = &mut self.capture_history[piece as usize][victim as usize];
+        let entry = &mut self.capture_history[piece as usize][capto(victim as usize, to)];
         *entry += clamped - ((*entry * clamped.abs()) >> 14);
     }
 
@@ -1749,19 +1745,6 @@ impl Searcher {
         let clamped = bonus.clamp(-max_h, max_h);
         let ph_idx = (pawn_hash & PAWN_HISTORY_MASK) as usize;
         self.pawn_hist_apply(ph_idx, piece as usize, to_hash, clamped);
-    }
-
-    /// Update low ply history for moves that caused beta cutoff at low plies.
-    /// Only updates for ply < LOW_PLY_HISTORY_SIZE (first 4 plies from root).
-    #[inline]
-    pub fn update_low_ply_history(&mut self, ply: usize, move_hash: usize, bonus: i32) {
-        if ply < LOW_PLY_HISTORY_SIZE {
-            let max_h = params::history_max_gravity();
-            let clamped = bonus.clamp(-max_h, max_h);
-            let idx = move_hash & LOW_PLY_HISTORY_MASK;
-            let entry = &mut self.low_ply_history[ply][idx];
-            *entry += clamped - ((*entry * clamped.abs()) >> 14);
-        }
     }
 
     #[inline]
@@ -1913,12 +1896,12 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 34
-                + opp_corr * 8
+            (nonpawn_corr * 26
+                + opp_corr * 17
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
-                / (CORRHIST_GRAIN * 95)
+                / (CORRHIST_GRAIN * 87)
         };
 
         let corrected = raw_eval + total_correction;
@@ -1983,7 +1966,7 @@ impl Searcher {
         *minor_entry = (*minor_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
 
         let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
-        let lm_weight = weight.min(64);
+        let lm_weight = weight.min(90);
         let lm_entry = &mut self.lastmove_corrhist[color_idx][lastmove_idx];
         *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
             + scaled_diff as i64 * lm_weight as i64)
@@ -2493,7 +2476,7 @@ fn search_with_searcher(
             let proactive_threshold = if searcher.hot.is_soft_limit {
                 0.90
             } else {
-                0.50
+                0.57
             };
             if searcher.hot.total_time_ms > 0.0
                 && elapsed > searcher.hot.total_time_ms * proactive_threshold
@@ -2633,25 +2616,25 @@ fn search_with_searcher(
             // fallingEval: spend more time when score is dropping
             let iter_val = searcher.hot.iter_values[searcher.hot.iter_idx];
             let prev_avg = searcher.hot.best_previous_average_score;
-            let falling_eval = (11.85
-                + 2.24 * (prev_avg - best_score) as f64
-                + 0.93 * (iter_val - best_score) as f64)
+            let falling_eval = (-32.2
+                + 3.36 * (prev_avg - best_score) as f64
+                + 1.40 * (iter_val - best_score) as f64)
                 / 100.0;
-            let falling_eval = falling_eval.clamp(0.57, 1.70);
+            let falling_eval = 1.0 + (falling_eval.clamp(0.30, 2.05) - 1.0) * 0.93;
 
             // timeReduction: spend less time when best move is stable
             let k = 0.51;
-            let center = (searcher.hot.last_best_move_depth as f64) + 12.15;
+            let center = (searcher.hot.last_best_move_depth as f64) + 11.0;
             let time_reduction = 0.66 + 0.85 / (0.98 + (-k * (depth as f64 - center)).exp());
 
             let reduction = (1.43 + searcher.hot.prev_time_reduction) / (2.28 * time_reduction);
 
             // bestMoveInstability: spend more time when best move keeps changing
-            let instability = (1.02 + 1.7 * searcher.hot.tot_best_move_changes).min(2.5);
+            let instability = (1.02 + searcher.hot.tot_best_move_changes).min(2.5);
 
             // Calculate totalTime with all factors
             let mut total_factors =
-                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, 2.5);
+                (falling_eval * reduction * instability * high_best_move_effort).clamp(0.5, 3.1);
 
             // If it's a soft limit (like fixed time per move), we want to use
             // nearly all of the time, not stop early to save time.
@@ -3515,10 +3498,8 @@ pub(crate) fn get_best_moves_multipv_impl(
             // A level's own candidates keep full depth, so the reply that refutes a long
             // move is still seen; the reduction applies to long moves deeper in the tree.
             let child_depth = depth - 1;
-            let victim = captured_type_at(game, m);
             let undo = game.make_move(m);
-            let slots =
-                enter_root_move(searcher, m, root_in_check, is_capture, victim, move_idx + 1);
+            let slots = enter_root_move(searcher, m, root_in_check, is_capture, move_idx + 1);
 
             // For MultiPV, we need to search all moves to get their scores.
             // First move gets aspiration window (or full), others use PVS logic.
@@ -3889,7 +3870,6 @@ fn enter_root_move(
     m: &Move,
     in_check: bool,
     is_capture: bool,
-    victim: u8,
     count: usize,
 ) -> RootMoveSlots {
     let slots = RootMoveSlots {
@@ -3905,11 +3885,7 @@ fn enter_root_move(
     searcher.moved_piece_history[0] = m.piece.piece_type() as u8;
     searcher.in_check_history[0] = in_check;
     searcher.capture_history_stack[0] = is_capture;
-    searcher.captured_type_stack[0] = victim;
     searcher.move_count_stack[0] = count.min(u16::MAX as usize) as u16;
-    // Read by the reply for evaluation smoothing and its hindsight depth adjustment.
-    let (side, pt) = (hist_color(m.piece.color()), m.piece.piece_type() as usize);
-    searcher.stat_score_stack[0] = searcher.history[side][pt][hash_move_dest(m)];
     searcher.reduction_stack[0] = 0;
     slots
 }
@@ -3935,8 +3911,6 @@ fn enter_root_node(searcher: &mut Searcher, game: &GameState, depth: usize) -> b
     let d = depth.max(1) as i32;
     searcher.hot.seek_mate_min = 3000 + 105_770 / (d * d);
     searcher.cutoff_cnt[2] = 0;
-    searcher.stat_score_stack[2] = 0;
-    searcher.stat_score_stack[4] = 0;
     let in_check = game.is_in_check();
     // negamax never runs at ply 0, so without this the ply-1 worsening and ply-2
     // improving tests compare against a zero root eval, i.e. against the score's sign.
@@ -4025,10 +3999,9 @@ fn negamax_root(
                 + searcher.pawn_hist(ph, root_piece as usize, idx)
         };
 
-        let victim = captured_type_at(game, m);
         let undo = game.make_move(m);
         legal_moves += 1;
-        let slots = enter_root_move(searcher, m, in_check, root_is_capture, victim, legal_moves);
+        let slots = enter_root_move(searcher, m, in_check, root_is_capture, legal_moves);
 
         let score;
         if legal_moves == 1 {
@@ -4243,25 +4216,28 @@ fn update_quiet_best_stats(
         bonus * pawn_history_bonus_scale(),
     );
 
-    searcher.update_low_ply_history(ply, low_ply_key(m), bonus);
+    // A move that failed to cut loses more than the one that cut gains.
+    let malus = bonus * 5 / 4;
+    let side = hist_color(m.piece.color());
+    for q in quiets_searched.iter().chain(std::iter::once(m)) {
+        let best = q.from == m.from && q.to == m.to;
+        let adj = if best { bonus } else { -malus };
+        let e = &mut searcher.from_to_history[side][from_to_key(q)];
+        *e += adj - ((*e * adj.abs()) >> 14);
+    }
 
     for quiet in quiets_searched {
         let qidx = hash_move_dest(quiet);
         if quiet.piece.piece_type() == m.piece.piece_type() && qidx == idx {
             continue;
         }
-        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -bonus);
+        searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -malus);
         searcher.update_pawn_history(
             pawn_hash,
             quiet.piece.piece_type(),
             qidx,
-            -bonus * pawn_history_malus_scale() / 16,
+            -malus * pawn_history_malus_scale() / 16,
         );
-        // A quiet sharing the cutoff move's key would cancel its bonus.
-        let qkey = low_ply_key(quiet);
-        if qkey != low_ply_key(m) {
-            searcher.update_low_ply_history(ply, qkey, -bonus);
-        }
     }
 
     // Killer move heuristic (for non-captures).
@@ -4318,7 +4294,7 @@ fn update_quiet_best_stats(
                     let adj = if is_best {
                         bonus.min(history_bonus_cap())
                     } else {
-                        -bonus
+                        -malus
                     };
                     let weighted_adj = (adj * CONT_WEIGHTS[idx]) / 1024;
 
@@ -4329,16 +4305,6 @@ fn update_quiet_best_stats(
             }
         }
     }
-}
-
-/// The type a move captures, read before it is made; u8::MAX when it captures nothing.
-fn captured_type_at(game: &GameState, m: &Move) -> u8 {
-    if game.is_en_passant(m) {
-        return PieceType::Pawn as u8;
-    }
-    game.board
-        .get_piece(m.to.x, m.to.y)
-        .map_or(u8::MAX, |p| p.piece_type() as u8)
 }
 
 /// A deep TT cutoff is taken only if the TT move's own entry agrees which side of beta
@@ -4443,10 +4409,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Initialize cutoff count for grandchild ply
     if ply + 2 < MAX_PLY {
         searcher.cutoff_cnt[ply + 2] = 0;
-        searcher.stat_score_stack[ply + 2] = 0;
-    }
-    if ply + 4 < MAX_PLY {
-        searcher.stat_score_stack[ply + 4] = 0;
     }
 
     // Update plies_from_null stack (for is_shuffling detection)
@@ -4615,12 +4577,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // The corrected eval before smoothing and noise: what correction history is judged by.
     let corrected_eval = static_eval;
 
-    // Apply StatScore bonus from parent move success (Evaluation Smoothing)
-    if ply > 0 {
-        let history_bonus = -searcher.stat_score_stack[ply - 1] / 512;
-        static_eval += history_bonus;
-    }
-
     // Apply deterministic search noise if provided
     if searcher.noise_amp > 0 {
         static_eval += get_noise(searcher.seed, hash, searcher.noise_amp);
@@ -4684,9 +4640,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Hindsight depth adjustment based on prior search behavior
     if !in_check && ply > 0 {
         let prev_eval = searcher.eval_stack[ply - 1];
-        if prior_reduction >= 3 && !opponent_worsening {
-            depth += 1;
-        }
         if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
             depth = depth.saturating_sub(1);
         }
@@ -4697,9 +4650,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     let iir = if in_check || tt_move.is_some() || depth < iir_min_depth() {
         0
     } else if all_node && depth >= 4 {
-        3
-    } else {
         2
+    } else {
+        1
     };
 
     // TT Cutoff
@@ -4767,29 +4720,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             }
         }
 
-        // An upper bound one ply short but far under alpha almost never re-searches
-        // above it, so it cuts too (Ethereal's TT research margin). Deeper entries drift
-        // more between depths, so the margin grows with depth.
-        if !fails_high
-            && rule50_ok
-            && (tt_data_depth as usize) + 1 >= depth
-            && (tt_data_bound as u8 & TTFlag::UpperBound as u8) != 0
-            && !is_decisive(tt_s)
-            && tt_s + 100 + 15 * depth as i32 <= alpha
-        {
-            return alpha;
-        }
-        // Likewise a lower bound one ply short far above beta almost never falls below it.
-        if fails_high
-            && rule50_ok
-            && (tt_data_depth as usize) + 1 >= depth
-            && (tt_data_bound as u8 & TTFlag::LowerBound as u8) != 0
-            && !is_decisive(tt_s)
-            && tt_s - 100 - 15 * depth as i32 >= beta
-        {
-            return beta;
-        }
-
         // Deep enough and on the right side of the window, but holding the opposite
         // bound, so it can never cut here. Shave a ply so a real search replaces it.
         let opposite_bound = if fails_high {
@@ -4802,7 +4732,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }
     }
 
-    let mut tt_pv = is_pv || (tt_hit_node && tt_pv);
+    let tt_pv = is_pv || (tt_hit_node && tt_pv);
     searcher.tt_pv_stack[ply] = tt_pv;
 
     // Still walking the previous iteration's PV? Only true while every move from
@@ -4871,7 +4801,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             let nmp_margin = static_eval - (nmp_depth_mult() * depth as i32)
                 + nmp_base()
                 + 47 * improving as i32;
-            if nmp_margin >= beta && game.has_non_pawn_material(game.turn) {
+            if nmp_margin >= beta && eval >= beta && game.has_non_pawn_material(game.turn) {
                 let saved_ep = game.en_passant;
                 let saved_plies_from_null = game.plies_from_null;
                 let saved_repetition = game.repetition;
@@ -4880,7 +4810,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // instead of a stale real move from an earlier sibling.
                 let ctx_backup = searcher.push_null_context(ply);
                 searcher.reduction_stack[ply] = 0;
-                searcher.stat_score_stack[ply] = 0;
 
                 game.make_null_move();
 
@@ -4991,10 +4920,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     .get_piece(m.to.x, m.to.y)
                     .is_some_and(|p| !p.piece_type().is_neutral_type());
             let pc_ctx = searcher.push_move_context(ply, &m, in_check, pc_is_capture);
-            searcher.captured_type_stack[ply] = captured_type_at(game, &m);
             searcher.reduction_stack[ply] = 0;
-            searcher.stat_score_stack[ply] = searcher.history[hist_color(m.piece.color())]
-                [m.piece.piece_type() as usize][hash_move_dest(&m)];
 
             let undo = game.make_move(&m);
 
@@ -5096,15 +5022,15 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
     // Singular extension conditions (checked when we reach the TT move in the loop)
     // We cache the TT probe result here to avoid re-probing
-    let se_conditions = if depth >= 6 && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
+    let se_conditions = if depth >= 5 && !in_check && tt_move.is_some() && !searcher.hot.seek_mate()
     {
         if tt_hit_node
             && (tt_data_bound == TTFlag::LowerBound || tt_data_bound == TTFlag::Exact)
-            && tt_data_depth as usize >= depth.saturating_sub(4)
+            && tt_data_depth as usize >= depth.saturating_sub(3)
             && let Some(tt_v) = tt_value
             && !is_decisive(tt_v)
         {
-            Some((tt_v, (depth - 1) / 2)) // (singular_beta_base, singular_depth)
+            Some((tt_v, (depth - 1) * 9 / 20)) // (singular_beta_base, singular_depth)
         } else {
             None
         }
@@ -5194,7 +5120,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * 8 / 5;
+                lmp_count = lmp_count * 5 / 3;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5216,7 +5142,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     continue;
                 }
                 if let Some(cap_type) = captured_type.filter(|_| !is_royal_capture_win) {
-                    let capt_hist = searcher.capture_history[p_type as usize][cap_type as usize];
+                    let capt_hist =
+                        searcher.capture_history[p_type as usize][capto(cap_type as usize, &m.to)];
 
                     // SEE pruning for captures: skip losing captures
                     // Exempt moves that give check (they have tactical significance)
@@ -5282,10 +5209,10 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         } else {
                             108
                         };
-                    let futility_value = static_eval + 36 + no_best + per_depth * adj_lmr_depth;
+                    let futility_value = static_eval + 60 + no_best + per_depth * adj_lmr_depth;
                     // Hopeless even with two plies of history credit: the later quiets
                     // are ordered worse and searched shallower, so stop generating them.
-                    if static_eval + 36 + no_best + 108 * (lmr_depth + 2) <= alpha {
+                    if static_eval + 60 + no_best + 108 * (lmr_depth + 2) <= alpha {
                         movegen.skip_quiet_moves();
                     }
                     if futility_value <= alpha {
@@ -5374,7 +5301,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         searcher.moved_piece_history[ply] = p_type as u8;
         searcher.in_check_history[ply] = in_check;
         searcher.capture_history_stack[ply] = is_capture;
-        searcher.captured_type_stack[ply] = captured_type.map_or(u8::MAX, |pt| pt as u8);
 
         legal_moves += 1;
         searcher.move_count_stack[ply] = legal_moves.min(u16::MAX as usize) as u16;
@@ -5394,7 +5320,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             is_tt_move
                 && !is_pv
                 && excluded_move.is_none()
-                && depth >= 6 + (tt_pv as usize)
+                && depth >= 5 + (tt_pv as usize)
                 && !searcher.is_shuffling(game, &m, ply, is_capture)
         }) {
             // Singular extension margin with TT Move History adjustment.
@@ -5438,7 +5364,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             searcher.moved_piece_history[ply] = p_type as u8;
             searcher.in_check_history[ply] = in_check;
             searcher.capture_history_stack[ply] = is_capture;
-            searcher.captured_type_stack[ply] = captured_type.map_or(u8::MAX, |pt| pt as u8);
             searcher.move_count_stack[ply] = legal_moves.min(u16::MAX as usize) as u16;
 
             if searcher.hot.stopped {
@@ -5453,7 +5378,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
             if se_value < singular_beta {
                 // TT move is singular - calculate extension level
-                let double_margin = (depth as i32) * 2 - (tt_capture as i32 * 5);
+                let double_margin = (depth as i32) * 3 - (tt_capture as i32 * 5);
                 let triple_margin = (depth as i32) * 4 - (tt_capture as i32 * 10);
 
                 extension = 1;
@@ -5478,7 +5403,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 searcher.moved_piece_history[ply] = piece_history_backup;
                 searcher.in_check_history[ply] = in_check_backup;
                 searcher.capture_history_stack[ply] = capture_backup;
-                return se_value;
+                return (se_value + beta) / 2;
             } else if tt_value.is_some_and(|v| v >= beta) {
                 // Negative extension: TT move is assumed to fail high but wasn't singular
                 extension = -3;
@@ -5489,9 +5414,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }
 
         // A check near the horizon would otherwise be resolved by the qsearch
-        // boundary instead of a real reply; give it one more ply. Gated on !in_check
-        // so a forced sequence of replying checks can't chain extensions forever.
-        if extension == 0 && depth <= 3 && gives_check && !in_check {
+        // boundary instead of a real reply; give it one more ply. The cap
+        // below keeps a forced sequence of replying checks from chaining forever.
+        if extension == 0 && depth <= 3 && gives_check {
             extension = 1;
         }
 
@@ -5508,11 +5433,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         {
             extension -= searcher.skill_far_reduction;
         }
-
-        // The child reads this for evaluation smoothing. Set for every move, not only
-        // on a beta cutoff, or it reflects a prior sibling's subtree instead.
-        searcher.stat_score_stack[ply] =
-            searcher.history[hist_color(m.piece.color())][p_type as usize][hash_move_dest(&m)];
 
         let score;
         if legal_moves == 1 {
@@ -5554,28 +5474,30 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 && !in_check
                 && !is_capture
             {
-                reduction = get_lmr(depth, legal_moves);
+                // In 1/1024 ply until the clamp below; the offset makes up for the terms no
+                // longer rounding down one by one.
+                reduction = get_lmr_fine(depth, legal_moves) - 400;
 
                 // Reduce more when position is not improving
                 if !improving {
-                    reduction += 1;
+                    reduction += 1024;
                 }
 
                 // A capturing TT move means these quiets are competing against a
                 // tactical refutation, so they earn more reduction.
                 if tt_capture {
-                    reduction += 1;
+                    reduction += 1024;
                 }
 
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += 1;
+                    reduction += 1300;
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).
                 if game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean {
-                    reduction -= 2;
+                    reduction -= 2048;
                 }
 
                 // History-adjusted LMR
@@ -5598,55 +5520,35 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         }
                     }
                 }
-                reduction -= (hist_score + pawn_score) / 4096 + cont_score / 6144;
+                reduction -= (hist_score + pawn_score) * 1024 / 5800 + cont_score / 6;
 
                 // Correction history adjustment: the correction alone, without the
                 // smoothing and noise terms static_eval also carries.
                 let correction = (corrected_eval - raw_eval) * CORRHIST_GRAIN;
-                reduction -= (correction.abs() / 15185).clamp(0, 2);
+                reduction -= (correction.abs() / 13).min(2048);
 
                 // Shuffle penalty
                 if searcher.is_shuffling(game, &m, ply, is_capture) {
-                    reduction += 1;
+                    reduction += 1024;
                 }
 
                 // Increase reduction if next ply has a lot of fail highs
                 if ply + 1 < MAX_PLY && searcher.cutoff_cnt[ply + 1] > lmr_cutoff_thresh() {
-                    reduction += 1;
+                    reduction += 1300;
                     if all_node {
-                        reduction += 1;
-                    }
-                }
-
-                // If TT moves have been unreliable (low tt_move_history), reduce less
-                // since the move ordering from TT may not be trustworthy.
-                if searcher.tt_move_history < lmr_tt_history_thresh() && reduction > 0 {
-                    reduction -= 1;
-                }
-
-                // A move history favours, answering one it disfavours, is searched deeper;
-                // the reverse shallower (Stockfish Classic's statScore comparison).
-                if ply > 0 {
-                    let (cur, parent) = (
-                        searcher.stat_score_stack[ply],
-                        searcher.stat_score_stack[ply - 1],
-                    );
-                    if cur >= -100 && parent < -112 {
-                        reduction -= 1;
-                    } else if parent >= -125 && cur < -138 {
-                        reduction += 1;
+                        reduction += 1250;
                     }
                 }
 
                 // Search the variant's defining line-opening tactic a ply deeper.
                 if is_obstocean_breakout {
-                    reduction -= 1;
+                    reduction -= 1024;
                 }
 
                 // Lost games turn on check sequences against the king 3x as often as calm
                 // positions, so a checking move is searched a ply deeper.
                 if gives_check {
-                    reduction -= 1;
+                    reduction -= 1024;
                 }
 
                 // Ensure reduction stays in valid range [0, depth-2]. The upper
@@ -5654,7 +5556,10 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // and clamp panics when min > max.
                 // A move the reduction terms strongly favour is searched a ply deeper
                 // at PV and cut nodes (Stockfish).
-                reduction = reduction.clamp(-((!all_node) as i32), ((depth as i32) - 2).max(0));
+                reduction = (reduction >> 10)
+                    .clamp(-((!all_node) as i32), ((depth as i32) - 2).max(0));
+            } else if in_check && !is_capture && depth >= 3 && legal_moves >= 3 {
+                reduction = 1;
             }
 
             // Base child depth after LMR (with singular extension if applicable)
@@ -5776,41 +5681,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     was_null_move: false,
                     excluded_move: None,
                 });
-
-                // A reduced search that forced a re-search proved the quiet move good,
-                // so credit it in continuation history. The bonus is depth-proportional
-                // but scaled down, since a re-search is weaker evidence than a cutoff.
-                if reduction > 0 && !is_capture && !is_promotion {
-                    // Capped like a cutoff's credit, which a re-search must not outweigh.
-                    let lmr_bonus = (100 * depth as i32).min(history_bonus_cap());
-                    let offsets = [1usize, 2, 4];
-                    const CONT_WEIGHTS: [i32; 3] = [1024, 712, 410];
-
-                    for (idx, &plies_ago) in offsets.iter().enumerate() {
-                        if ply >= plies_ago
-                            && let Some(prev_move) = searcher.move_history[ply - plies_ago]
-                        {
-                            let prev_piece = searcher.moved_piece_history[ply - plies_ago] as usize;
-                            if prev_piece < 32 {
-                                let prev_to_hash = hash_coord_16(prev_move.to.x, prev_move.to.y);
-                                let cf_hash = hash_coord_16(m.from.x, m.from.y);
-                                let ct_hash = hash_coord_16(m.to.x, m.to.y);
-
-                                let prev_ic = searcher.in_check_history[ply - plies_ago] as usize;
-                                let prev_cap =
-                                    searcher.capture_history_stack[ply - plies_ago] as usize;
-
-                                let slot = idx + 3 * hist_color(m.piece.color());
-                                let entry = &mut searcher.cont_history[slot][prev_cap][prev_ic]
-                                    [prev_piece][prev_to_hash][cf_hash][ct_hash];
-
-                                let adj = (lmr_bonus * CONT_WEIGHTS[idx]) / 1024;
-                                let cur = *entry as i32;
-                                *entry = (cur + adj - ((cur * adj.abs()) >> 14)) as i16;
-                            }
-                        }
-                    }
-                }
             }
             score = s;
         }
@@ -5876,14 +5746,15 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     &m,
                     &quiets_searched,
                     ply,
-                    depth,
+                    // A cutoff well over beta says more about the move.
+                    depth + (best_score > beta + 60) as usize,
                     in_check,
                 );
             } else if let Some(cap_type) = captured_type {
                 // Reward the capture that produced the cutoff.
                 let bonus = (history_bonus_base() * depth as i32 - history_bonus_sub())
                     .min(history_bonus_cap());
-                searcher.update_capture_history(m.piece.piece_type(), cap_type, bonus);
+                searcher.update_capture_history(m.piece.piece_type(), cap_type, &m.to, bonus);
             }
             break;
         } else if let Some(cap_type) = captured_type {
@@ -5891,7 +5762,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // (symmetric magnitude with the cutoff bonus).
             let malus = (history_bonus_base() * depth as i32 - history_bonus_sub())
                 .min(history_bonus_cap());
-            searcher.update_capture_history(m.piece.piece_type(), cap_type, -malus * 5 / 4);
+            searcher.update_capture_history(m.piece.piece_type(), cap_type, &m.to, -malus * 11 / 10);
         }
     }
 
@@ -5937,12 +5808,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Soften the score to prevent returning inflated values from reduced searches
     if best_score >= beta && !is_decisive(best_score) && !is_decisive(alpha_orig) {
         best_score = (best_score * depth as i32 + beta) / (depth as i32 + 1);
-    }
-
-    // ttPv propagation on fail-low: if no move improved alpha and parent was ttPv, mark this as ttPv
-    // This improves search stability by guarding future nodes on this path.
-    if best_score <= alpha_orig && ply > 0 && searcher.tt_pv_stack[ply - 1] {
-        tt_pv = true;
     }
 
     // The bound flag follows the ORIGINAL window: at or below alpha is an upper
@@ -6066,19 +5931,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         (bonus * params::pawn_history_bonus_scale()).clamp(-max_h, max_h);
                     searcher.pawn_hist_apply(ph_idx, prev_pt, prev_idx, pawn_adj);
                 }
-            }
-        } else if prior_capture {
-            // A capture this node could not answer was a good capture (Stockfish).
-            let mover = searcher.moved_piece_history[ply - 1];
-            let victim = searcher.captured_type_stack[ply - 1];
-            if mover < 32 && victim < 32 {
-                let bonus = (history_bonus_base() * depth as i32 - history_bonus_sub())
-                    .min(history_bonus_cap());
-                searcher.update_capture_history(
-                    PieceType::from_u8(mover),
-                    PieceType::from_u8(victim),
-                    bonus,
-                );
             }
         }
     }
