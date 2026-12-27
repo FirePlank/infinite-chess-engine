@@ -491,7 +491,9 @@ impl Nnue {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
                 let share = share(game);
-                (hce * (100 - share) + nn * share) / 100
+                let v = (hce * (100 - share) + nn * share) / 100;
+                // The further the two halves disagree, the less the score counts.
+                (v as i64 * (2000 - (hce - nn).abs().min(600)) as i64 / 2000) as i32
             }
             None => hce,
         }
