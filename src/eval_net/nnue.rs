@@ -42,7 +42,7 @@ pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent: less with every piece chess does not
 /// have, since it has seen far fewer of each, down to 77.
 pub fn share(game: &GameState) -> i32 {
-    (83 - super::features::unusual_pieces(game) * 3 / 2).max(77)
+    (crate::search::params::t_share() - super::features::unusual_pieces(game) * crate::search::params::t_share_slope() / 100).max(crate::search::params::t_share_min())
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
@@ -581,7 +581,17 @@ impl Nnue {
             Some(nn) => {
                 let v = (hce * (100 - share) + nn * share) / 100;
                 // The further the two halves disagree, the less the score counts.
-                (v as i64 * (6600 - (hce - nn).abs().min(600)) as i64 / 6600) as i32
+                {
+            use crate::search::params as p;
+            let apart = (hce - nn).abs().min(600);
+            let men = (game.white_piece_count + game.black_piece_count) as i32;
+            let white_leads = (v > 0) == (game.turn == PlayerColor::White);
+            let pawns = if white_leads { game.white_pawn_count } else { game.black_pawn_count } as i32;
+            let s = (v as i64 * (99_000 - p::t_cplx() * apart) as i64 / 99_000) as i32;
+            let s = s as i64 * (1600 + p::t_pieces() * (men - 24).clamp(-16, 16)) as i64 / 1600;
+            let s = s * (100 - p::t_pawnless() * (3 - pawns).max(0)) as i64 / 100;
+            (s * p::t_scale() as i64 / 100) as i32 + p::t_tens() * apart / 600
+        }
             }
             None => hce,
         }

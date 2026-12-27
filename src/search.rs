@@ -3,6 +3,7 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
+    t_avg1, t_avg2, t_corr_bias, t_corr_lm, t_corr_lmr, t_corr_lmw, t_corr_mat, t_corr_min, t_corr_np, t_corr_opp, t_corr_rate, t_evh, t_hind,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1896,16 +1897,16 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 26
-                + opp_corr * 17
-                + minor_corr * 21
-                + mat_corr * 17
-                + lastmove_corr * 20)
+            (nonpawn_corr * t_corr_np()
+                + opp_corr * t_corr_opp()
+                + minor_corr * t_corr_min()
+                + mat_corr * t_corr_mat()
+                + lastmove_corr * t_corr_lm())
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - 3;
+        let corrected = raw_eval + total_correction + t_corr_bias();
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -1936,7 +1937,7 @@ impl Searcher {
         // PlayerColor is Neutral=0/White=1/Black=2. Map White->0, Black->1 so the
         // `color_idx == 0` branch below correctly selects white_nonpawn_hash for White.
         let color_idx = (game.turn as usize).saturating_sub(1);
-        let weight = ((depth * depth + 2 * depth + 1) as i32).clamp(1, 128);
+        let weight = ((depth * depth + 2 * depth + 1) as i32).clamp(1, t_corr_rate());
         let scaled_diff = diff * CORRHIST_GRAIN;
 
         // Update non-pawn + material + minor + last-move.
@@ -1967,7 +1968,7 @@ impl Searcher {
         *minor_entry = (*minor_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
 
         let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
-        let lm_weight = weight.min(90);
+        let lm_weight = weight.min(t_corr_lmw());
         let lm_entry = &mut self.lastmove_corrhist[color_idx][lastmove_idx];
         *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
             + scaled_diff as i64 * lm_weight as i64)
@@ -4601,7 +4602,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         && let Some(prev) = searcher.move_history[ply - 1]
         && (searcher.moved_piece_history[ply - 1] as usize) < 32
     {
-        let bonus = (-2 * (searcher.eval_stack[ply - 1] + static_eval)).clamp(-300, 300);
+        let bonus = (-t_evh() * (searcher.eval_stack[ply - 1] + static_eval)).clamp(-300, 300);
         let pt = searcher.moved_piece_history[ply - 1] as usize;
         let max_h = params::history_max_gravity();
         let adj = bonus.clamp(-max_h, max_h);
@@ -4626,6 +4627,16 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     } else {
         false
     };
+    // Part of the evaluations one and two plies ago.
+    if !in_check && ply >= 1 && !is_decisive(static_eval) {
+        let own = static_eval;
+        if !searcher.in_check_history[ply - 1] {
+            static_eval += (-searcher.eval_stack[ply - 1] - own).clamp(-300, 300) * t_avg1() / 100;
+        }
+        if ply >= 2 && !searcher.in_check_history[ply - 2] {
+            static_eval += (searcher.eval_stack[ply - 2] - own).clamp(-300, 300) * t_avg2() / 100;
+        }
+    }
     // Use TT value to improve position evaluation
     let excluded_move = ctx.excluded_move;
     let mut eval = static_eval;
@@ -4646,7 +4657,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Hindsight depth adjustment based on prior search behavior
     if !in_check && ply > 0 {
         let prev_eval = searcher.eval_stack[ply - 1];
-        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
+        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > t_hind() {
             depth = depth.saturating_sub(1);
         }
     }
@@ -5537,7 +5548,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // Correction history adjustment: the correction alone, without the
                 // smoothing and noise terms static_eval also carries.
                 let correction = (corrected_eval - raw_eval) * CORRHIST_GRAIN;
-                reduction -= (correction.abs() / 13).min(2048);
+                reduction -= (correction.abs() / t_corr_lmr()).min(2048);
 
                 // Shuffle penalty
                 if searcher.is_shuffling(game, &m, ply, is_capture) {
