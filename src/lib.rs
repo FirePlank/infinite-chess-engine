@@ -206,14 +206,14 @@ impl Variant {
             | Variant::Obstocean
             | Variant::DoubleKingClassical
             | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => 1.3,
-            Variant::Core | Variant::Knightline => 1.15,
+            | Variant::AllPiecesClassical => 1.55,
+            Variant::Core | Variant::Knightline => 1.2,
             Variant::CoaIP
             | Variant::CoaIPHO
             | Variant::CoaIPRO
             | Variant::CoaIPNO
             | Variant::Standarch
-            | Variant::ScatteredLeapers => 0.7,
+            | Variant::ScatteredLeapers => 0.85,
             _ => 1.0,
         }
     }
@@ -761,9 +761,9 @@ impl Engine {
         // assumption (32k-corpus median 224 plies); assuming too few remain front-loads
         // the clock, decaying 9.5s to 1.4s with no recovery.
         let centi_mtg: i64 = if scaled_time >= 1000 {
-            11200 // 112 moves * 100
+            13000 // 130 moves * 100
         } else {
-            ((scaled_time as f64) * 11.2) as i64
+            ((scaled_time as f64) * 13.0) as i64
         };
         let centi_mtg = centi_mtg.max(100); // At least 1 move expected
 
