@@ -1898,13 +1898,14 @@ impl Searcher {
 
             (nonpawn_corr * 26
                 + opp_corr * 17
-                + minor_corr * 26
+                + minor_corr * 21
                 + mat_corr * 17
                 + lastmove_corr * 20)
                 / (CORRHIST_GRAIN * 87)
         };
 
-        let corrected = raw_eval + total_correction;
+        // Without this the side to move scores slightly too high.
+        let corrected = raw_eval + total_correction - 3;
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -5131,7 +5132,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * 5 / 3;
+                lmp_count = lmp_count * 3 / 2;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)

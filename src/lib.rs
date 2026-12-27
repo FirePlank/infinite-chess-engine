@@ -203,7 +203,7 @@ impl Variant {
             | Variant::Chess
             | Variant::DoubleKingClassical
             | Variant::DoubleKingChess
-            | Variant::AllPiecesClassical => 1.5,
+            | Variant::AllPiecesClassical => 1.6,
             Variant::ClassicalPlus | Variant::Palace | Variant::Obstocean => 1.31,
             Variant::Core | Variant::Knightline => 1.08,
             Variant::CoaIP
