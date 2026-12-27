@@ -531,7 +531,7 @@ impl Nnue {
             Some(nn) => {
                 let v = (hce * (100 - share) + nn * share) / 100;
                 // The further the two halves disagree, the less the score counts.
-                (v as i64 * (2000 - (hce - nn).abs().min(600)) as i64 / 2000) as i32
+                (v as i64 * (6600 - (hce - nn).abs().min(600)) as i64 / 6600) as i32
             }
             None => hce,
         }
