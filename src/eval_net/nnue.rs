@@ -491,7 +491,14 @@ impl Nnue {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
                 let share = share(game);
-                (hce * (100 - share) + nn * share) / 100
+                use crate::search::params::{t_cplx, t_evscale, t_matscale};
+                let v = (hce * (100 - share) + nn * share) / 100;
+                // The two halves disagreeing, or little material left, makes the score count less.
+                let left = (game.total_phase * 100 / game.initial_phase.max(1)).clamp(0, 100);
+                let f = (100_000 - t_cplx() * (hce - nn).abs().min(600)) as i64
+                    * (10_000 + t_matscale() * (left - 50)) as i64
+                    * t_evscale() as i64;
+                (v as i64 * f / 100_000_000_000) as i32
             }
             None => hce,
         }
