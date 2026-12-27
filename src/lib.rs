@@ -193,6 +193,31 @@ impl Variant {
         }
     }
 
+    /// How fast to spend the clock: more where games are usually decided by move 35, less
+    /// where the decision comes around move 70.
+    fn pace(&self) -> f64 {
+        match self {
+            Variant::Classical
+            | Variant::ConfinedClassical
+            | Variant::ClassicalPlus
+            | Variant::SpaceClassic
+            | Variant::Palace
+            | Variant::Chess
+            | Variant::Obstocean
+            | Variant::DoubleKingClassical
+            | Variant::DoubleKingChess
+            | Variant::AllPiecesClassical => 1.3,
+            Variant::Core | Variant::Knightline => 1.15,
+            Variant::CoaIP
+            | Variant::CoaIPHO
+            | Variant::CoaIPRO
+            | Variant::CoaIPNO
+            | Variant::Standarch
+            | Variant::ScatteredLeapers => 0.7,
+            _ => 1.0,
+        }
+    }
+
     pub fn get_default_bounds(&self) -> (i64, i64, i64, i64) {
         match self {
             Variant::Chess => (1, 8, 1, 8),
@@ -778,7 +803,8 @@ impl Engine {
         let opt_scale = ((0.0121431 + (ply + 2.94693_f64).powf(0.461073) * opt_constant)
             .min(0.213035 * remaining_ms as f64 / time_left))
             * original_time_adjust
-            * 0.9;
+            * 0.9
+            * self.game.variant.map_or(1.0, |v| v.pace());
 
         // maxScale: multiplier from optimum to maximum
         // Stockfish caps the whole sum, not just the constant.
