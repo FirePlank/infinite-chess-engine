@@ -163,13 +163,13 @@ search_params! {
     hlp_min_moves: usize = 5 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
     hlp_history_reduce: i32 = 300 => (-2000, 2000, 64.0, 0.002, "History threshold for extra late-move reduction");
     hlp_history_leaf: i32 = 0 => (-2000, 2000, 64.0, 0.002, "History threshold for pruning leaf moves");
-    lmp_base: usize = 3 => (1, 12, 1.0, 0.002, "Late move pruning base");
+    lmp_base: usize = 2 => (1, 12, 1.0, 0.002, "Late move pruning base");
     lmp_depth_mult: usize = 1 => (0, 6, 1.0, 0.002, "Late move pruning depth multiplier");
-    aspiration_window: i32 = 34 => (8, 256, 8.0, 0.002, "Initial aspiration window");
+    aspiration_window: i32 = 28 => (8, 256, 8.0, 0.002, "Initial aspiration window");
     aspiration_fail_mult: i32 = 3 => (2, 8, 1.0, 0.002, "Aspiration fail expansion multiplier");
     aspiration_max_window: i32 = 1000 => (256, 4000, 64.0, 0.002, "Maximum aspiration window");
     rfp_max_depth: usize = 14 => (1, 20, 1.0, 0.002, "Reverse futility maximum depth");
-    rfp_mult_tt: i32 = 86 => (1, 256, 4.0, 0.002, "Reverse futility TT multiplier");
+    rfp_mult_tt: i32 = 96 => (1, 256, 4.0, 0.002, "Reverse futility TT multiplier");
     rfp_mult_no_tt: i32 = 72 => (1, 256, 4.0, 0.002, "Reverse futility non-TT multiplier");
     rfp_improving_mult: i32 = 2474 => (256, 4096, 64.0, 0.002, "Reverse futility improving multiplier");
     rfp_worsening_mult: i32 = 600 => (0, 2048, 32.0, 0.002, "Reverse futility worsening multiplier");
@@ -190,7 +190,7 @@ search_params! {
     sort_killer2: i32 = 800_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Secondary killer ordering bonus");
     sort_countermove: i32 = 600_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Countermove ordering bonus");
     history_bonus_base: i32 = 335 => (0, 1024, 16.0, 0.002, "History bonus base");
-    history_bonus_sub: i32 = 250 => (0, 1024, 16.0, 0.002, "History bonus subtraction");
+    history_bonus_sub: i32 = 150 => (0, 1024, 16.0, 0.002, "History bonus subtraction");
     history_bonus_cap: i32 = 1330 => (64, 8192, 64.0, 0.002, "History bonus cap");
     history_max_gravity: i32 = 16384 => (1024, 32768, 256.0, 0.002, "History gravity clamp");
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");

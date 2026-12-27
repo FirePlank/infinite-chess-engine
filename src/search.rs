@@ -1891,7 +1891,7 @@ impl Searcher {
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
             (nonpawn_corr * 26
-                + opp_corr * 16
+                + opp_corr * 22
                 + minor_corr * 23
                 + mat_corr * 17
                 + lastmove_corr * 18)
@@ -2610,11 +2610,11 @@ fn search_with_searcher(
             // fallingEval: spend more time when score is dropping
             let iter_val = searcher.hot.iter_values[searcher.hot.iter_idx];
             let prev_avg = searcher.hot.best_previous_average_score;
-            let falling_eval = (11.85
-                + 2.24 * (prev_avg - best_score) as f64
-                + 0.93 * (iter_val - best_score) as f64)
+            let falling_eval = (-32.2
+                + 3.36 * (prev_avg - best_score) as f64
+                + 1.40 * (iter_val - best_score) as f64)
                 / 100.0;
-            let falling_eval = falling_eval.clamp(0.57, 1.70);
+            let falling_eval = falling_eval.clamp(0.355, 2.05);
 
             // timeReduction: spend less time when best move is stable
             let k = 0.51;
@@ -4642,9 +4642,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     let iir = if in_check || tt_move.is_some() || depth < iir_min_depth() {
         0
     } else if all_node && depth >= 4 {
-        3
-    } else {
         2
+    } else {
+        1
     };
 
     // TT Cutoff
@@ -5112,7 +5112,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count *= 2;
+                lmp_count = lmp_count * 5 / 3;
             }
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5406,9 +5406,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }
 
         // A check near the horizon would otherwise be resolved by the qsearch
-        // boundary instead of a real reply; give it one more ply. Gated on !in_check
-        // so a forced sequence of replying checks can't chain extensions forever.
-        if extension == 0 && depth <= 3 && gives_check && !in_check {
+        // boundary instead of a real reply; give it one more ply. The cap
+        // below keeps a forced sequence of replying checks from chaining forever.
+        if extension == 0 && depth <= 3 && gives_check {
             extension = 1;
         }
 
@@ -5547,6 +5547,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A move the reduction terms strongly favour is searched a ply deeper
                 // at PV and cut nodes (Stockfish).
                 reduction = reduction.clamp(-((!all_node) as i32), ((depth as i32) - 2).max(0));
+            } else if in_check && !is_capture && depth >= 3 && legal_moves >= 3 {
+                reduction = 1;
             }
 
             // Base child depth after LMR (with singular extension if applicable)
@@ -5733,7 +5735,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     &m,
                     &quiets_searched,
                     ply,
-                    depth,
+                    // A cutoff well over beta says more about the move.
+                    depth + (best_score > beta + 60) as usize,
                     in_check,
                 );
             } else if let Some(cap_type) = captured_type {
