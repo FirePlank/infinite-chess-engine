@@ -866,7 +866,7 @@ fn test_new_search_ages_capture_history() {
     let mut searcher = Searcher::new(5000);
     searcher.capture_history[3][7] = 1024;
     searcher.new_search();
-    assert_eq!(searcher.capture_history[3][7], 729);
+    assert_eq!(searcher.capture_history[3][7], 850);
 }
 
 /// A Palace middlegame (two queens and an amazon a side, all in contact) whose depth-1
