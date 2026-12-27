@@ -214,7 +214,7 @@ fn variant_eval(game: &GameState) -> i32 {
     };
     let black = game.turn == PlayerColor::Black;
     let r = crate::eval_net::variant_residual(net, layout, &f, black);
-    score + if black { -r } else { r }
+    crate::eval_net::variant_blend(game, layout, &f, score + if black { -r } else { r })
 }
 
 /// Main evaluation entry point.
