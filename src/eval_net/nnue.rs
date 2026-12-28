@@ -39,11 +39,8 @@ pub const QA: i16 = 64;
 const ACC_SHIFT: u32 = 2;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
-/// The NNUE's share of the blended score, in percent: less with every piece chess does not
-/// have, since it has seen far fewer of each, down to 77.
-pub fn share(game: &GameState) -> i32 {
-    (86 - super::features::unusual_pieces(game)).max(81)
-}
+/// The NNUE's share of the blended score, in percent.
+pub const SHARE: i32 = 85;
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
 /// The same net with only the rows its variant can reach: their count and indices come first.
@@ -563,7 +560,7 @@ impl Nnue {
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
     #[inline]
     pub fn blend(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16], hce: i32) -> i32 {
-        self.blend_at(share(game), game, Some(fc), dense, hce)
+        self.blend_at(SHARE, game, Some(fc), dense, hce)
     }
 
     /// `blend` with the net's share of the score given; without `fc` the net reads no
@@ -580,8 +577,10 @@ impl Nnue {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
                 let v = (hce * (100 - share) + nn * share) / 100;
+                // A lead counts for more on a full board than on an empty one.
+                let men = i32::from(game.white_piece_count + game.black_piece_count).clamp(8, 40);
                 // The halves disagree in tense positions, which suit the side that just moved.
-                v - (hce - nn).abs().min(600) / 10
+                v * (752 + 3 * men) / 800 - (hce - nn).abs().min(600) / 15
             }
             None => hce,
         }
