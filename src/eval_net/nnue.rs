@@ -36,7 +36,7 @@ pub const ACC: usize = 192;
 pub const QA: i16 = 64;
 /// The accumulators sum in steps `1 << ACC_SHIFT` times finer than the head reads them in; half a
 /// step of the head's is in the net's biases, so that the shift rounds.
-const ACC_SHIFT: u32 = 2;
+const ACC_SHIFT: u32 = 4;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent.
