@@ -85,6 +85,14 @@ pub fn score_from_i16(s: i32) -> i32 {
     }
 }
 
+/// Whether an entry's move can carry on a line shown with a score: a line without a mate
+/// score only takes what a search settled on, and never runs into a mate.
+#[inline]
+pub fn carries_line(score: i32, flag: TTFlag, mating: bool) -> bool {
+    let mate = score.abs() > MATE_SCORE;
+    mate == mating && (mating || flag == TTFlag::Exact)
+}
+
 #[cfg(test)]
 mod score_pack_tests {
     use super::*;

@@ -4,8 +4,8 @@ use crate::moves::Move;
 
 use super::INFINITY;
 use super::tt_defs::{
-    TTFlag, TTProbeParams, TTProbeResult, TTStoreParams, eval_from_i16, eval_to_i16, pack_coord,
-    score_from_i16, score_to_i16, unpack_coord, value_from_tt, value_to_tt,
+    TTFlag, TTProbeParams, TTProbeResult, TTStoreParams, carries_line, eval_from_i16, eval_to_i16,
+    pack_coord, score_from_i16, score_to_i16, unpack_coord, value_from_tt, value_to_tt,
 };
 
 const ENTRIES_PER_BUCKET: usize = 4;
@@ -338,11 +338,14 @@ impl SharedTranspositionTable {
     #[cfg(not(all(target_arch = "x86_64", not(target_arch = "wasm32"))))]
     pub fn prefetch_entry(&self, _hash: u64) {}
 
-    pub fn probe_move(&self, hash: u64) -> Option<Move> {
+    /// The stored move if it can carry on a line shown with a score: from an exact entry
+    /// without a mate score, or for a `mating` line, from any entry with one.
+    pub fn probe_line_move(&self, hash: u64, mating: bool) -> Option<Move> {
         let key16 = self.hash_key16(hash);
         for e in &self.buckets[self.bucket_index(hash)].entries {
-            if let Some((_, _, _, _, m)) = e.read(key16, hash) {
-                return m;
+            if let Some((score, _, _, gen_bound, m)) = e.read(key16, hash) {
+                let score = score_from_i16(score);
+                return m.filter(|_| carries_line(score, TTEntry::flag(gen_bound), mating));
             }
         }
         None

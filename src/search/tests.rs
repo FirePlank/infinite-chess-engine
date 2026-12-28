@@ -568,8 +568,8 @@ fn test_search_with_captures() {
 #[test]
 fn test_format_pv_empty() {
     let searcher = Box::new(Searcher::new(1000));
-    let mut game = GameState::new();
-    let pv = searcher.format_pv(&mut game, 0);
+    let game = GameState::new();
+    let pv = searcher.format_pv(&game, 0, 0);
     // PV should be a string (possibly empty)
     assert!(pv.is_empty() || !pv.is_empty());
 }
@@ -615,10 +615,43 @@ fn test_adjusted_eval() {
 #[test]
 fn test_extract_pv() {
     let searcher = Box::new(Searcher::new(1000));
-    let mut game = GameState::new();
-    let pv = searcher.extract_pv_only(&mut game, 1);
+    let game = GameState::new();
+    let pv = searcher.extract_pv_only(&game, 1, 0);
     // PV should be empty for a fresh searcher
     assert!(pv.is_empty());
+}
+
+/// A line only goes on with moves a search settled on, and without a mate score never into a mate.
+#[test]
+fn lines_are_extended_with_settled_moves_only() {
+    let mut game = GameState::new();
+    game.setup_position_from_icn("w K0,0|R4,4|k7,7|p4,7");
+    let rook = game.board.get_piece(4, 4).unwrap();
+    let m = Move::new(Coordinate::new(4, 4), Coordinate::new(4, 6), rook);
+    let mate = MATE_VALUE - 5;
+    for (flag, tt_score, line_score, len) in [
+        (TTFlag::Exact, 30, 30, 1),
+        (TTFlag::LowerBound, 30, 30, 0),
+        (TTFlag::UpperBound, 30, 30, 0),
+        (TTFlag::Exact, mate, 30, 0),
+        (TTFlag::Exact, 30, mate, 0),
+        (TTFlag::LowerBound, mate, mate, 1),
+    ] {
+        let mut searcher = Box::new(Searcher::new(1000));
+        searcher.tt.store(&TTStoreParams {
+            hash: game.hash,
+            depth: 5,
+            flag,
+            score: tt_score,
+            static_eval: 0,
+            is_pv: true,
+            best_move: Some(m),
+            ply: 0,
+        });
+        let mut pv = Vec::new();
+        searcher.extend_pv_with_tt(&game, &mut pv, 1, line_score);
+        assert_eq!(pv.len(), len, "{flag:?} {tt_score} {line_score}");
+    }
 }
 
 #[test]

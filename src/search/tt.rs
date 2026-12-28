@@ -3,8 +3,8 @@ use crate::moves::Move;
 
 use super::INFINITY;
 use super::tt_defs::{
-    TTFlag, TTProbeParams, TTProbeResult, TTStoreParams, eval_from_i16, eval_to_i16, pack_coord,
-    score_from_i16, score_to_i16, unpack_coord, value_from_tt, value_to_tt,
+    TTFlag, TTProbeParams, TTProbeResult, TTStoreParams, carries_line, eval_from_i16, eval_to_i16,
+    pack_coord, score_from_i16, score_to_i16, unpack_coord, value_from_tt, value_to_tt,
 };
 
 const ENTRIES_PER_BUCKET: usize = 4; // 4 × 16 = 64 bytes
@@ -283,7 +283,9 @@ impl LocalTranspositionTable {
     #[cfg(not(all(target_arch = "x86_64", not(target_arch = "wasm32"))))]
     pub fn prefetch_entry(&self, _hash: u64) {}
 
-    pub fn probe_move(&self, hash: u64) -> Option<Move> {
+    /// The stored move if it can carry on a line shown with a score: from an exact entry
+    /// without a mate score, or for a `mating` line, from any entry with one.
+    pub fn probe_line_move(&self, hash: u64, mating: bool) -> Option<Move> {
         let key16 = self.hash_key16(hash);
         let idx = (hash as usize) & self.mask;
 
@@ -293,7 +295,12 @@ impl LocalTranspositionTable {
 
             for e in entries {
                 if e.key16 == key16 && !e.is_empty() {
-                    return e.best_move(hash);
+                    let score = score_from_i16(e.score16 as i32);
+                    return if carries_line(score, e.flag(), mating) {
+                        e.best_move(hash)
+                    } else {
+                        None
+                    };
                 }
             }
         }
