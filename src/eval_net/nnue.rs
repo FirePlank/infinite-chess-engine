@@ -576,13 +576,11 @@ impl Nnue {
     ) -> i32 {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
-                use crate::search::params as p;
-                let men = i32::from(game.white_piece_count + game.black_piece_count).clamp(8, 40);
-                let share = if share == SHARE { p::t_share() + p::t_share_men() * (men - 24) / 16 } else { share };
                 let v = (hce * (100 - share) + nn * share) / 100;
                 // A lead counts for more on a full board than on an empty one.
+                let men = i32::from(game.white_piece_count + game.black_piece_count).clamp(8, 40);
                 // The halves disagree in tense positions, which suit the side that just moved.
-                (v as i64 * ((1648 + p::t_pieces() * (men - 24)) * p::t_scale()) as i64 / 160_000) as i32 - (nn - hce).clamp(0, 600) * p::t_tens_nn() / 600 - (hce - nn).clamp(0, 600) * p::t_tens_hce() / 600
+                v * (752 + 3 * men) / 800 - (hce - nn).abs().min(600) / 15
             }
             None => hce,
         }
