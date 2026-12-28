@@ -1900,10 +1900,10 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 22
+            (nonpawn_corr * 25
                 + opp_corr * 14
-                + minor_corr * 18
-                + mat_corr * 19
+                + minor_corr * 20
+                + mat_corr * 22
                 + lastmove_corr * 23)
                 / (CORRHIST_GRAIN * 87)
         };
@@ -4697,7 +4697,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             (tt_data_bound as u8 & TTFlag::UpperBound as u8) != 0
         };
 
-        let node_type_matches = (cut_node == fails_high) || depth > 4;
+        let node_type_matches = (cut_node == fails_high) || depth > 3;
 
         // Graph history interaction workaround: don't cutoff at high rule50
         let rule50_threshold = (searcher.move_rule_limit as u32).saturating_sub(4);
