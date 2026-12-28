@@ -3,6 +3,7 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
+    t_corr_bias, t_corr_lm, t_corr_mat, t_corr_min, t_corr_np, t_corr_opp, t_optim, t_optim_k, t_ttnode,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1900,16 +1901,16 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 22
-                + opp_corr * 14
-                + minor_corr * 18
-                + mat_corr * 19
-                + lastmove_corr * 23)
+            (nonpawn_corr * t_corr_np()
+                + opp_corr * t_corr_opp()
+                + minor_corr * t_corr_min()
+                + mat_corr * t_corr_mat()
+                + lastmove_corr * t_corr_lm())
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - 2 + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction + t_corr_bias() + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -2494,7 +2495,7 @@ fn search_with_searcher(
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
             let lead = searcher.prev_score.clamp(-2000, 2000);
-            let lean = 20 * lead / (lead.abs() + 200);
+            let lean = t_optim() * lead / (lead.abs() + t_optim_k());
             searcher.optimism = if game.turn == PlayerColor::White {
                 [-lean, lean]
             } else {
@@ -4697,7 +4698,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             (tt_data_bound as u8 & TTFlag::UpperBound as u8) != 0
         };
 
-        let node_type_matches = (cut_node == fails_high) || depth > 4;
+        let node_type_matches = (cut_node == fails_high) || depth as i32 > t_ttnode();
 
         // Graph history interaction workaround: don't cutoff at high rule50
         let rule50_threshold = (searcher.move_rule_limit as u32).saturating_sub(4);
