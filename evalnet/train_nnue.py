@@ -30,14 +30,17 @@ from train_eval_net import EvalNet, fake_quant, IN_SCALE, OUT_SCALE
 QA = 64.0
 # The rows are summed in steps this many times finer than the head reads them in (the engine's
 # 1 << ACC_SHIFT); the exported biases hold half a step of the head's, so that its shift rounds.
-FINER = 4
+FINER = 16
 QW = QA * FINER
+# The head's three layers in steps 1/254, 1/128 and 1/512, finer than EvalNet's own by these. The
+# accumulator inputs of layer 1 and all of layer 2 are i8 in the engine, so their size is limited.
+K1, K2, K3 = 2, 2, 8
 # Output buckets: the last non-pawn count each head 0..6 covers (src/eval_net/nnue.rs BUCKET_EDGES).
 BUCKET_EDGES = np.array([6, 8, 11, 14, 17, 21, 26])
 NT, AXIS2, PAWN_T = 20, 225, 19
 STANDALONE_TAG = 0x0053_4100_0000_0000
-FT_WMAX = 96 / QW  # |ft weight| <= 96 in i16: 300 features cannot overflow an i16 lane
-S1 = S2 = 6
+FT_WMAX = 0.375
+S1, S2 = 7, 7
 
 
 def rec_dtype(dense):
@@ -162,6 +165,18 @@ def bucket_of(nonpawn, n_buckets):
     return torch.searchsorted(edges, nonpawn.contiguous(), right=False)
 
 
+def head_forward(h, x):
+    """EvalNet.forward in the head's finer steps."""
+    if not h.qat:
+        return h(x)
+    lin, fq = nn.functional.linear, fake_quant
+    a = lin(x, fq(h.l1.weight, 127.0 * K1), fq(h.l1.bias, 127.0 * 64.0 * K1))
+    a = torch.clamp(fq(a, 127.0, torch.floor), 0.0, 1.0)
+    a = lin(a, fq(h.l2.weight, 64.0 * K2), fq(h.l2.bias, 127.0 * 64.0 * K2))
+    a = torch.clamp(fq(a, 127.0, torch.floor), 0.0, 1.0)
+    return lin(a, fq(h.l3.weight, 64.0 * K3), fq(h.l3.bias, 64.0 * 127.0 * K3)).squeeze(-1)
+
+
 class Nnue(nn.Module):
     def __init__(self, num_sparse, acc, dense, h1, h2, n_buckets=1):
         super().__init__()
@@ -196,8 +211,8 @@ class Nnue(nn.Module):
         a = torch.clamp(a, 0.0, 1.0).view(batch, 2 * self.acc)
         inp = torch.cat([x, a], dim=1)
         if len(self.heads) == 1:
-            return self.heads[0](inp)
-        out = torch.stack([h(inp) for h in self.heads], dim=1)
+            return head_forward(self.heads[0], inp)
+        out = torch.stack([head_forward(h, inp) for h in self.heads], dim=1)
         return out.gather(1, bucket.view(-1, 1)).squeeze(1)
 
     def clamp_weights(self):
@@ -206,6 +221,9 @@ class Nnue(nn.Module):
             self.ft_b.clamp_(-FT_WMAX, FT_WMAX)
         for h in self.heads:
             h.clamp_weights()
+            with torch.no_grad():
+                h.l1.weight[:, -2 * self.acc :].clamp_(-1.0 / K1, 1.0 / K1)
+                h.l2.weight.clamp_(-127.0 / 64.0 / K2, 127.0 / 64.0 / K2)
 
 
 def mirror_rows(n):
@@ -270,18 +288,20 @@ def export(model, meta, path):
     every head's AEVNET01 block in bucket order."""
     ft = np.clip(np.round(model.ft.detach().cpu().numpy() * QW), -32767, 32767).astype("<i2")
     fb = np.clip(np.round(model.ft_b.detach().cpu().numpy() * QW) + FINER // 2, -32767, 32767).astype("<i2")
-    q8 = lambda w, s: np.clip(np.round(w * s), -127, 127).astype(np.int8)
+    q = lambda w, s, top=32767: np.clip(np.round(w * s), -top, top).astype("<i2")
     heads = []
     for h in model.heads:
         w1, b1 = h.l1.weight.detach().cpu().numpy(), h.l1.bias.detach().cpu().numpy()
         w2, b2 = h.l2.weight.detach().cpu().numpy(), h.l2.bias.detach().cpu().numpy()
         w3, b3 = h.l3.weight.detach().cpu().numpy()[0], float(h.l3.bias.detach().cpu().numpy()[0])
         heads.append({
-            "l1_w": q8(w1, 127.0), "l1_b": np.round(b1 * 127.0 * 64.0).astype("<i4"),
-            "l2_w": q8(w2, 64.0), "l2_b": np.round(b2 * 127.0 * 64.0).astype("<i4"),
-            "l3_w": q8(w3, 64.0), "l3_b": int(round(b3 * 64.0 * 127.0)),
-            "out_scale": np.float32(OUT_SCALE / (64.0 * 127.0)),
+            "l1_w": q(w1, 127.0 * K1), "l1_b": np.round(b1 * 127.0 * 64.0 * K1).astype("<i4"),
+            "l2_w": q(w2, 64.0 * K2, 127), "l2_b": np.round(b2 * 127.0 * 64.0 * K2).astype("<i4"),
+            "l3_w": q(w3, 64.0 * K3), "l3_b": int(round(b3 * 64.0 * 127.0 * K3)),
+            "out_scale": np.float32(OUT_SCALE / (64.0 * 127.0 * K3)),
         })
+        lanes = heads[-1]["l1_w"][:, -2 * model.acc :]
+        np.clip(lanes, -127, 127, out=lanes)
     net = {"ft_w": ft, "ft_b": fb, "heads": heads}
     with open(path, "wb") as f:
         f.write(b"AINNUE01" if len(heads) == 1 else b"AINNUE02")
@@ -293,7 +313,7 @@ def export(model, meta, path):
         for hd in heads:
             h1, n_in = hd["l1_w"].shape
             f.write(b"AEVNET01")
-            f.write(struct.pack("<IIIIII", 2, n_in, h1, hd["l2_w"].shape[0], S1, S2))
+            f.write(struct.pack("<IIIIII", 3, n_in, h1, hd["l2_w"].shape[0], S1, S2))
             f.write(struct.pack("<Q", meta["schema"]))
             f.write(struct.pack("<f", float(hd["out_scale"])))
             for k in ("l1_w", "l1_b", "l2_w", "l2_b", "l3_w"):
@@ -320,12 +340,13 @@ def read_blob(path):
     net["heads"] = []
     for _ in range(nb):
         o += 8
-        _, n_in, h1, h2, _, _ = struct.unpack_from("<IIIIII", b, o)
+        version, n_in, h1, h2, _, _ = struct.unpack_from("<IIIIII", b, o)
         o += 24 + 8
+        assert version == 3, "a head in the older, coarser steps"
         hd = {"out_scale": np.float32(struct.unpack_from("<f", b, o)[0])}
         o += 4
-        for k, dt, n in (("l1_w", np.int8, h1 * n_in), ("l1_b", "<i4", h1), ("l2_w", np.int8, h2 * h1),
-                         ("l2_b", "<i4", h2), ("l3_w", np.int8, h2)):
+        for k, dt, n in (("l1_w", "<i2", h1 * n_in), ("l1_b", "<i4", h1), ("l2_w", "<i2", h2 * h1),
+                         ("l2_b", "<i4", h2), ("l3_w", "<i2", h2)):
             hd[k] = arr(dt, n)
             o += hd[k].nbytes
         hd["l1_w"] = hd["l1_w"].reshape(h1, n_in)
