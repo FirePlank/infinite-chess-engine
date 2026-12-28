@@ -3,7 +3,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_corr_bias, t_corr_lm, t_corr_lmw, t_corr_mat, t_corr_min, t_corr_np, t_corr_opp, t_corr_rate, t_hind, t_optim, t_ttnode,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1112,8 +1111,6 @@ pub struct Searcher {
 
     // Previous iteration score for aspiration windows
     pub prev_score: i32,
-    /// How far each side's evaluation leans with the root score.
-    pub optimism: [i32; 2],
 
     // Search noise parameters, used to decorrelate paired SPRT games.
     pub noise_amp: i32,
@@ -1300,7 +1297,6 @@ impl Searcher {
             eval_stack: vec![0; MAX_PLY],
             best_move_root: None,
             prev_score: 0,
-            optimism: [0; 2],
             noise_amp: 0,
             seed: 0,
             rng: Prng::new(0),
@@ -1436,7 +1432,6 @@ impl Searcher {
 
         // Reset iterative deepening state
         self.prev_score = 0;
-        self.optimism = [0; 2];
         self.prev_iteration_pv.clear();
         self.completed_depth = 0;
         self.root_front = None;
@@ -1901,16 +1896,16 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * t_corr_np()
-                + opp_corr * t_corr_opp()
-                + minor_corr * t_corr_min()
-                + mat_corr * t_corr_mat()
-                + lastmove_corr * t_corr_lm())
+            (nonpawn_corr * 26
+                + opp_corr * 17
+                + minor_corr * 21
+                + mat_corr * 22
+                + lastmove_corr * 26)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction + t_corr_bias() + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction - 5;
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -1941,7 +1936,7 @@ impl Searcher {
         // PlayerColor is Neutral=0/White=1/Black=2. Map White->0, Black->1 so the
         // `color_idx == 0` branch below correctly selects white_nonpawn_hash for White.
         let color_idx = (game.turn as usize).saturating_sub(1);
-        let weight = ((depth * depth + 2 * depth + 1) as i32).clamp(1, t_corr_rate());
+        let weight = ((depth * depth + 2 * depth + 1) as i32).clamp(1, 128);
         let scaled_diff = diff * CORRHIST_GRAIN;
 
         // Update non-pawn + material + minor + last-move.
@@ -1972,7 +1967,7 @@ impl Searcher {
         *minor_entry = (*minor_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
 
         let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
-        let lm_weight = weight.min(t_corr_lmw());
+        let lm_weight = weight.min(120);
         let lm_entry = &mut self.lastmove_corrhist[color_idx][lastmove_idx];
         *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
             + scaled_diff as i64 * lm_weight as i64)
@@ -2495,10 +2490,6 @@ fn search_with_searcher(
             // First iteration: full window
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
-            let lean = t_optim() * searcher.prev_score.clamp(-2000, 2000) / (searcher.prev_score.clamp(-2000, 2000).abs() + 200);
-            let us = (game.turn as usize).saturating_sub(1) & 1;
-            searcher.optimism[us] = lean;
-            searcher.optimism[1 - us] = -lean;
             let asp_win = aspiration_window();
             let mut alpha = searcher.prev_score - asp_win;
             let mut beta = searcher.prev_score + asp_win;
@@ -4655,7 +4646,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Hindsight depth adjustment based on prior search behavior
     if !in_check && ply > 0 {
         let prev_eval = searcher.eval_stack[ply - 1];
-        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > t_hind() {
+        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
             depth = depth.saturating_sub(1);
         }
     }
@@ -4696,7 +4687,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             (tt_data_bound as u8 & TTFlag::UpperBound as u8) != 0
         };
 
-        let node_type_matches = (cut_node == fails_high) || depth as i32 > t_ttnode();
+        let node_type_matches = (cut_node == fails_high) || depth > 5;
 
         // Graph history interaction workaround: don't cutoff at high rule50
         let rule50_threshold = (searcher.move_rule_limit as u32).saturating_sub(4);

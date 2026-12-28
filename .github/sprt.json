@@ -1,7 +1,7 @@
 {
-  "name": "fact14",
-  "old": "b9b9d5c3",
-  "games": 26000,
+  "name": "711_wide_net",
+  "old": "e66a27b3",
+  "games": 6000,
   "shards": 38,
   "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
   "tc": "10+0.1",
