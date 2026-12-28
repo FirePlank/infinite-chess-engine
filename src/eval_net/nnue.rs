@@ -42,7 +42,7 @@ pub const HEAD_IN: usize = DENSE + 2 * ACC;
 /// The NNUE's share of the blended score, in percent: less with every piece chess does not
 /// have, since it has seen far fewer of each, down to 77.
 pub fn share(game: &GameState) -> i32 {
-    (83 - super::features::unusual_pieces(game) * 3 / 2).max(77)
+    (86 - super::features::unusual_pieces(game)).max(81)
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
@@ -580,8 +580,8 @@ impl Nnue {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
                 let v = (hce * (100 - share) + nn * share) / 100;
-                // The further the two halves disagree, the less the score counts.
-                (v as i64 * (6600 - (hce - nn).abs().min(600)) as i64 / 6600) as i32
+                // The halves disagree in tense positions, which suit the side that just moved.
+                v - (hce - nn).abs().min(600) / 10
             }
             None => hce,
         }

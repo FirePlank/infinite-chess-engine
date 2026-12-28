@@ -1899,13 +1899,13 @@ impl Searcher {
             (nonpawn_corr * 26
                 + opp_corr * 17
                 + minor_corr * 21
-                + mat_corr * 17
-                + lastmove_corr * 20)
+                + mat_corr * 22
+                + lastmove_corr * 26)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - 3;
+        let corrected = raw_eval + total_correction - 5;
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -1967,7 +1967,7 @@ impl Searcher {
         *minor_entry = (*minor_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
 
         let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
-        let lm_weight = weight.min(90);
+        let lm_weight = weight.min(120);
         let lm_entry = &mut self.lastmove_corrhist[color_idx][lastmove_idx];
         *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
             + scaled_diff as i64 * lm_weight as i64)
