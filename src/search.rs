@@ -3,7 +3,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_corr_mat, t_corr_min, t_corr_np, t_tempo, t_tempo_ply,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1901,16 +1900,16 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * t_corr_np()
+            (nonpawn_corr * 25
                 + opp_corr * 14
-                + minor_corr * t_corr_min()
-                + mat_corr * t_corr_mat()
+                + minor_corr * 20
+                + mat_corr * 22
                 + lastmove_corr * 23)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - t_tempo() - t_tempo_ply() * game.fullmove_number.min(100) as i32 / 50 + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction - 2 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 

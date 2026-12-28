@@ -3077,7 +3077,7 @@ fn find_cross_ray_targets_into(
                     };
                     let Some(line) = map.get(&key) else { continue };
                     let (fwd, back) = line.neighbors(sx);
-                    for (c, packed) in [fwd, back].into_iter().flatten() {
+                    for (c, _) in [fwd, back].into_iter().flatten() {
                         if !skipped.is_empty() {
                             let target =
                                 Coordinate::new(c, if is_diff { c - key } else { key - c });
@@ -3086,12 +3086,6 @@ fn find_cross_ray_targets_into(
                             }
                         }
                         add_dist(dist_counts, d, max_dist);
-                        if is_enemy_of(packed) {
-                            for w in 1..=crate::search::params::t_g_diag() as i64 {
-                                add_dist(dist_counts, d + w, max_dist);
-                                add_dist(dist_counts, d - w, max_dist);
-                            }
-                        }
                     }
                 }
             }
@@ -3212,12 +3206,6 @@ fn find_cross_ray_targets_into(
                             .filter(|&(nx, _)| nx == px)
                     {
                         add_dist(dist_counts, d, max_dist);
-                        if is_enemy {
-                            for w in 1..=crate::search::params::t_g_diag() as i64 {
-                                add_dist(dist_counts, d + w, max_dist);
-                                add_dist(dist_counts, d - w, max_dist);
-                            }
-                        }
                     }
                 }
             }
@@ -3244,12 +3232,6 @@ fn find_cross_ray_targets_into(
                             .filter(|&(nx, _)| nx == px)
                     {
                         add_dist(dist_counts, d, max_dist);
-                        if is_enemy {
-                            for w in 1..=crate::search::params::t_g_diag() as i64 {
-                                add_dist(dist_counts, d + w, max_dist);
-                                add_dist(dist_counts, d - w, max_dist);
-                            }
-                        }
                     }
                 }
             }
@@ -3330,8 +3312,8 @@ fn generate_sliding_moves_impl(
     let enemy_king_pos = ctx.enemy_king_pos;
 
     // Original wiggle values - important for tactics
-    let near_squares = crate::search::params::t_g_near() as i64;
-    let line_wiggle = crate::search::params::t_g_line() as i64;
+    const ENEMY_WIGGLE: i64 = 2;
+    const FRIEND_WIGGLE: i64 = 1;
 
     let our_color = piece.color();
 
@@ -3446,7 +3428,7 @@ fn generate_sliding_moves_impl(
             }
 
             // A ray stopped by a piece within eight squares is short on any board.
-            if small_board || closest_dist <= crate::search::params::t_g_short() as i64 {
+            if small_board || closest_dist <= 8 {
                 for d in 1..=max_dist {
                     let is_capture = d == closest_dist && closest_is_enemy;
                     if (gen_type == MoveGenType::Captures && !is_capture)
@@ -3553,9 +3535,9 @@ fn generate_sliding_moves_impl(
                                 let is_target_royal = p.piece_type().is_royal();
 
                                 let base_wiggle = if is_enemy {
-                                    line_wiggle
+                                    ENEMY_WIGGLE
                                 } else {
-                                    1
+                                    FRIEND_WIGGLE
                                 };
                                 let is_our_royal = piece.piece_type().is_royal();
                                 let wiggle = distance_wiggle(
@@ -3612,9 +3594,9 @@ fn generate_sliding_moves_impl(
                                 let is_target_royal = p.piece_type().is_royal();
 
                                 let base_wiggle = if is_enemy {
-                                    line_wiggle
+                                    ENEMY_WIGGLE
                                 } else {
-                                    1
+                                    FRIEND_WIGGLE
                                 };
                                 let is_our_royal = piece.piece_type().is_royal();
                                 let wiggle = distance_wiggle(
@@ -3683,9 +3665,9 @@ fn generate_sliding_moves_impl(
                                 let is_target_royal = p.piece_type().is_royal();
 
                                 let base_wiggle = if is_enemy {
-                                    line_wiggle
+                                    ENEMY_WIGGLE
                                 } else {
-                                    1
+                                    FRIEND_WIGGLE
                                 };
                                 let is_our_royal = piece.piece_type().is_royal();
                                 let wiggle = distance_wiggle(
@@ -3714,8 +3696,8 @@ fn generate_sliding_moves_impl(
                         indices,
                         our_color,
                         piece_type: piece.piece_type(),
-                        enemy_wiggle: crate::search::params::t_g_enemy() as i64,
-                        friend_wiggle: crate::search::params::t_g_friend() as i64,
+                        enemy_wiggle: ENEMY_WIGGLE,
+                        friend_wiggle: FRIEND_WIGGLE,
                     };
                     find_cross_ray_targets_into(
                         &cr_ctx,
@@ -3823,7 +3805,7 @@ fn generate_sliding_moves_impl(
                     // 4. Final Filtering & Cache Storage
                     let mut shared_targets = Vec::with_capacity(dist_counts.len());
                     // Always add short-range wiggle room targets (up to max_dist)
-                    for d in 1..=near_squares {
+                    for d in 1..=ENEMY_WIGGLE {
                         if d <= max_dist {
                             shared_targets.push(d);
                         }
@@ -3885,7 +3867,7 @@ fn generate_sliding_moves_impl(
 
                 // Tight generation: past short range, non-king-aligned quiet
                 // destinations count against the per-ray cap, and none past its radius.
-                if ray_cap > 0 && d > near_squares && raw & CAP_EXEMPT == 0 {
+                if ray_cap > 0 && d > ENEMY_WIGGLE && raw & CAP_EXEMPT == 0 {
                     let king_aligned = ek_ref.is_some_and(|ek| {
                         let ax = ek.x - sq_x;
                         let ay = ek.y - sq_y;

@@ -48,8 +48,7 @@ fn men(game: &GameState) -> i32 {
 /// The NNUE's share of the blended score, in percent: 79 on an empty board, 95 on a full one.
 #[inline]
 pub fn share(game: &GameState) -> i32 {
-    use crate::search::params as p;
-    p::t_share() + (p::t_share_men() * (men(game) - 24)).div_euclid(16)
+    75 + men(game) / 2
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
@@ -592,7 +591,7 @@ impl Nnue {
                 // The halves disagree in tense positions, which suit the side that just moved;
                 // more so when the hand-written one is the higher.
                 let apart = (hce - nn).clamp(-600, 600);
-                v - if apart > 0 { apart * crate::search::params::t_tens_hce() / 605 } else { -apart * crate::search::params::t_tens_nn() / 600 }
+                v - if apart > 0 { apart / 11 } else { -apart / 20 }
             }
             None => hce,
         }
