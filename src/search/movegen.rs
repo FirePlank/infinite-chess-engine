@@ -1176,9 +1176,9 @@ impl StagedMoveGen {
             // Depth-staged tight generation: shallow subtrees can't use the
             // deep quiet-slider tail (played-move audit: rank<=3 covers 67%),
             // so cap candidates per ray there; full width at deep nodes.
-            let tight = self.depth <= TIGHT_GEN_DEPTH;
+            let tight = self.depth <= crate::search::params::t_g_capdepth();
             if tight {
-                crate::moves::set_quiet_ray_cap(TIGHT_GEN_RAY_CAP);
+                crate::moves::set_quiet_ray_cap(crate::search::params::t_g_cap() as usize);
             }
             get_quiet_moves_into(&game.board, game.turn, &ctx, quiets);
             if tight {
