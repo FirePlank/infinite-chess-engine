@@ -139,7 +139,7 @@ fn residual_from(net: &weights::EvalNetWeights, game: &crate::game::GameState, x
     // swings and amplifying it overshoots; with few, it is independent signal worth sharpening.
     let pawns = (game.white_pawn_count + game.black_pawn_count) as i32;
     let nonpawn = (game.white_piece_count + game.black_piece_count) as i32 - pawns;
-    let num = crate::search::params::t_res_num() - ((nonpawn - 12) / 3).clamp(0, crate::search::params::t_res_drop());
+    let num = 20 - ((nonpawn - 12) / 3).clamp(0, 4);
     let r = (inference::forward(net, &x[..net.n_in]) * num / 16).clamp(-RESIDUAL_CAP, RESIDUAL_CAP);
     if net.perspective && black { -r } else { r }
 }
