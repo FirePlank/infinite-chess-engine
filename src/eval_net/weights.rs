@@ -36,7 +36,7 @@ impl AlignedI16 {
     }
 }
 
-/// The first `len` weights of `w` as i8; the trainer keeps layer 2 in i8 range.
+/// The first `len` weights of `w` as i8; every stored weight is in i8 range.
 #[cfg(target_arch = "x86_64")]
 pub fn narrow(w: &AlignedI16, len: usize) -> Box<[i8]> {
     w.as_slice()[..len].iter().map(|&v| v as i8).collect()
@@ -62,8 +62,8 @@ pub struct EvalNetWeights {
     pub s2: u32,
     /// Converts the raw integer output to centipawns.
     pub out_scale: f32,
-    /// Weights are i8 on disk (i16 from version 3) but widened to i16 at load: pmaddwd then
-    /// needs no sign-extension step, and the 66 KB of layer 1 streams fine from L2.
+    /// Weights are i8 on disk but widened to i16 at load: pmaddwd then needs no
+    /// sign-extension step, and the 66 KB of layer 1 streams fine from L2.
     pub l1_w: AlignedI16,
     pub l1_b: Box<[i32]>,
     pub l2_w: AlignedI16,
@@ -98,15 +98,6 @@ fn read_i8s(c: &mut Cursor<&[u8]>, n: usize) -> Result<Box<[i16]>, &'static str>
     let mut buf = vec![0u8; n];
     c.read_exact(&mut buf).map_err(|_| "short read (i8[])")?;
     Ok(buf.into_iter().map(|b| b as i8 as i16).collect())
-}
-
-fn read_i16s(c: &mut Cursor<&[u8]>, n: usize) -> Result<Box<[i16]>, &'static str> {
-    let mut buf = vec![0u8; n * 2];
-    c.read_exact(&mut buf).map_err(|_| "short read (i16[])")?;
-    Ok(buf
-        .chunks_exact(2)
-        .map(|ch| i16::from_le_bytes([ch[0], ch[1]]))
-        .collect())
 }
 
 fn read_i32s(c: &mut Cursor<&[u8]>, n: usize) -> Result<Box<[i32]>, &'static str> {
@@ -147,13 +138,11 @@ impl EvalNetWeights {
         }
 
         let (stride1, stride2) = (pad32(n_in), pad32(h1));
-        // Version 3 has finer weights, too large for i8 in places.
-        let read_ws = if version >= 3 { read_i16s } else { read_i8s };
-        let l1 = read_ws(&mut c, h1 * n_in)?;
+        let l1 = read_i8s(&mut c, h1 * n_in)?;
         let l1_b = read_i32s(&mut c, h1)?;
-        let l2 = read_ws(&mut c, h2 * h1)?;
+        let l2 = read_i8s(&mut c, h2 * h1)?;
         let l2_b = read_i32s(&mut c, h2)?;
-        let l3 = read_ws(&mut c, h2)?;
+        let l3 = read_i8s(&mut c, h2)?;
         let l3_b = read_i32s(&mut c, 1)?[0];
         Ok(EvalNetWeights {
             perspective: version >= 2,

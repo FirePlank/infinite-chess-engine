@@ -20,153 +20,15 @@ const DEFENCES: usize = 3;
 const PER_PIECE: usize = CLASSES * DEFENCES;
 const NUM_SAFETY: usize = 2 * NT * PER_PIECE;
 /// Rows of this module, numbered from 0.
-pub const NUM_RELATIONS: usize = NUM_BETWEEN + 4 * NT * NT;
-/// Where the pieces by how they are defended start.
-const NUM_DEFENDED: usize = NUM_CHECKED + 2 * 4 * NUM_BUCKETS;
-/// Where the pieces alone between an enemy slider and their king start.
-const NUM_BETWEEN: usize = NUM_DEFENDED + 2 * NT * DEFENCES;
+pub const NUM_RELATIONS: usize = NUM_CHECKED + 2 * 4 * NUM_BUCKETS;
 /// Where the rows of a royal's escape squares start.
 const NUM_CHECKED: usize = NUM_SAFETY + 2 * NT * 2;
 /// Buckets of a number of escape squares.
 const NUM_BUCKETS: usize = 6;
 const ESCAPES: [usize; 9] = [0, 1, 2, 3, 4, 4, 5, 5, 5];
 
-/// Rows compared at a time.
-const BLOCK: usize = 32;
-
-/// How often each relation row is on in White's view, up to 255; [`mirror`] gives Black's.
-pub struct Rows([[u8; BLOCK]; NUM_RELATIONS.div_ceil(BLOCK)]);
-
-impl Default for Rows {
-    fn default() -> Self {
-        Rows([[0; BLOCK]; NUM_RELATIONS.div_ceil(BLOCK)])
-    }
-}
-
-impl Rows {
-    #[inline(always)]
-    fn push(&mut self, r: u16) {
-        let n = &mut self.0.as_flattened_mut()[r as usize];
-        *n = n.saturating_add(1);
-    }
-
-    /// Every row as often as it is on.
-    pub fn list(&self) -> Vec<u16> {
-        let on = self.0.as_flattened().iter().enumerate();
-        on.flat_map(|(r, &n)| std::iter::repeat_n(r as u16, n as usize))
-            .collect()
-    }
-}
-
-/// Each row seen from the other side.
-static MIRROR: [u16; NUM_RELATIONS] = {
-    let mut t = [0; NUM_RELATIONS];
-    // Each block holds its rows for the view's own pieces, then as many for the enemy's.
-    let ends = [
-        NUM_SAFETY,
-        NUM_CHECKED,
-        NUM_DEFENDED,
-        NUM_BETWEEN,
-        NUM_RELATIONS,
-    ];
-    let (mut from, mut b) = (0, 0);
-    while b < ends.len() {
-        let half = (ends[b] - from) / 2;
-        let mut i = 0;
-        while i < half {
-            t[from + i] = (from + half + i) as u16;
-            t[from + half + i] = (from + i) as u16;
-            i += 1;
-        }
-        from = ends[b];
-        b += 1;
-    }
-    t
-};
-
-/// The rows one evaluation has and the one before it had not (`added`), and the reverse.
-#[derive(Default)]
-pub struct Changes {
-    last: Rows,
-    now: Rows,
-    pub added: Vec<u16>,
-    pub gone: Vec<u16>,
-}
-
-impl Changes {
-    /// Compares the rows of `game` with the last ones, or with none if `fresh`.
-    pub fn update(&mut self, game: &GameState, fc: &FeatureCollector, fresh: bool) {
-        std::mem::swap(&mut self.last, &mut self.now);
-        if fresh {
-            self.last = Rows::default();
-        }
-        relation_rows(game, fc, &mut self.now);
-        self.added.clear();
-        self.gone.clear();
-        #[cfg(target_arch = "x86_64")]
-        if super::inference::has_avx2() {
-            unsafe { self.compare_avx2() };
-            return;
-        }
-        self.compare(unequal);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
-    unsafe fn compare_avx2(&mut self) {
-        use std::arch::x86_64::*;
-        self.compare(
-            #[inline(always)]
-            |a, b| unsafe {
-                let [a, b] = [a, b].map(|v| _mm256_loadu_si256(v.as_ptr().cast()));
-                !_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32
-            },
-        );
-    }
-
-    /// `unequal` gives a bit per place where two blocks differ.
-    #[inline(always)]
-    fn compare(&mut self, unequal: impl Fn(&[u8; BLOCK], &[u8; BLOCK]) -> u32) {
-        for (b, (now, last)) in self.now.0.iter().zip(&self.last.0).enumerate() {
-            let mut left = unequal(now, last);
-            while left != 0 {
-                let i = left.trailing_zeros() as usize;
-                left &= left - 1;
-                let (n, l) = (now[i], last[i]);
-                let to = if n > l {
-                    &mut self.added
-                } else {
-                    &mut self.gone
-                };
-                to.extend(std::iter::repeat_n(
-                    (b * BLOCK + i) as u16,
-                    n.abs_diff(l) as usize,
-                ));
-            }
-        }
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn unequal(a: &[u8; BLOCK], b: &[u8; BLOCK]) -> u32 {
-    use std::arch::wasm32::*;
-    let half = |i: usize| {
-        let [a, b] = [a, b].map(|v| unsafe { v128_load(v[i..i + 16].as_ptr().cast()) });
-        i8x16_bitmask(i8x16_ne(a, b)) as u32
-    };
-    half(0) | half(16) << 16
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-fn unequal(a: &[u8; BLOCK], b: &[u8; BLOCK]) -> u32 {
-    let both = a.iter().zip(b).enumerate();
-    both.fold(0, |d, (i, (a, b))| d | u32::from(a != b) << i)
-}
-
-/// Turns rows of one view into the same rows of the other.
-pub fn mirror(rows: &mut [u16]) {
-    rows.iter_mut().for_each(|r| *r = MIRROR[*r as usize]);
-}
+/// Relation rows of White's view and of Black's.
+pub type Rows = [SmallVec<[u16; 64]>; 2];
 
 /// Squares of one tile hit by [White, Black] per attacker class.
 type Marks = [[u64; CLASSES]; 2];
@@ -248,40 +110,8 @@ const ANY_LEAPER: PieceTypeMask =
 pub(crate) const ODD: PieceTypeMask =
     make_mask(&[PieceType::Knightrider, PieceType::Rose, PieceType::Huygen]);
 
-/// What the evaluator's pass over the lines leaves for the rows.
-#[derive(Default)]
-pub struct SliderHits {
-    /// Squares hit: x, y, then colour * CLASSES + attacker class.
-    squares: Vec<(i64, i64, u8)>,
-    /// Rows of the pieces alone between a slider and a king.
-    between: Vec<u16>,
-}
-
-impl SliderHits {
-    pub const EMPTY: SliderHits = SliderHits {
-        squares: Vec::new(),
-        between: Vec::new(),
-    };
-
-    pub fn clear(&mut self) {
-        self.squares.clear();
-        self.between.clear();
-    }
-
-    /// Notes the piece `p` that stands alone between an enemy slider and the king of `own`.
-    #[inline]
-    pub fn add_between(&mut self, own: PlayerColor, slider: PieceType, p: Piece) {
-        let (s, t) = (
-            slider as usize - 2,
-            (p.piece_type() as usize).wrapping_sub(2),
-        );
-        if p.color() != PlayerColor::Neutral && s < NT && t < NT {
-            let block = 2 * usize::from(own == PlayerColor::White) + usize::from(p.color() == own);
-            self.between
-                .push((NUM_BETWEEN + (block * NT + s) * NT + t) as u16);
-        }
-    }
-}
+/// Squares hit by sliders: x, y, then colour * CLASSES + attacker class.
+pub type SliderHits = Vec<(i64, i64, u8)>;
 
 /// Notes the squares both ends of a slider's line stand on.
 #[inline]
@@ -295,7 +125,7 @@ pub fn add_hits(
     let k = (usize::from(own != PlayerColor::White) * CLASSES + class(t)) as u8;
     for (c, _) in ends.into_iter().flatten() {
         let (x, y) = at(c);
-        hits.squares.push((x, y, k));
+        hits.push((x, y, k));
     }
 }
 
@@ -322,10 +152,9 @@ fn pawn_hits(p: u64, white: bool) -> [(u64, u64); 3] {
     }
 }
 
-/// Writes the relation rows of `game` to `out`; `fc` holds what its evaluation noted.
-pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
-    *out = Rows::default();
-    fc.hits.between.iter().for_each(|&r| out.push(r));
+/// The relation rows of `game` in both views; `fc` holds what its evaluation noted.
+pub fn relation_rows(game: &GameState, fc: &FeatureCollector) -> Rows {
+    let mut out: Rows = Default::default();
     let tiles = &game.board.tiles;
     SCRATCH.with_borrow_mut(|(place, marks)| {
         let mut men: SmallVec<[(i64, i64, &Tile); 32]> = SmallVec::new();
@@ -356,7 +185,7 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
             let (tx, ty) = tile_coords(x, y);
             marks[at(tx, ty)][c][k] |= 1 << local_index(x, y);
         };
-        for &(x, y, k) in &fc.hits.squares {
+        for &(x, y, k) in &fc.hits {
             hit(x, y, k as usize / CLASSES, k as usize % CLASSES);
         }
         for &(cx, cy, tile) in men.iter().filter(|_| types & ODD != 0) {
@@ -427,26 +256,11 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
                 place[g] = 0;
             }
             for (c, occ) in [tile.occ_white, tile.occ_black].into_iter().enumerate() {
-                let by_piece = m[c][1] | m[c][2] | m[c][3] | m[c][4];
-                let defence = |i: usize| {
-                    if m[c][0] >> i & 1 != 0 {
-                        2
-                    } else {
-                        (by_piece >> i & 1) as usize
-                    }
-                };
-                let mut bits = occ;
-                while bits != 0 {
-                    let i = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    push(
-                        out,
-                        c,
-                        Piece::from_packed(tile.piece[i]).piece_type(),
-                        |q| NUM_DEFENDED + q * DEFENCES + defence(i),
-                    );
-                }
                 let mut left = occ & m[1 - c].iter().fold(0, |a, b| a | b);
+                if left == 0 {
+                    continue;
+                }
+                let by_piece = m[c][1] | m[c][2] | m[c][3] | m[c][4];
                 for (k, hit) in m[1 - c].iter().enumerate() {
                     if left == 0 {
                         break;
@@ -456,11 +270,16 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
                     while bits != 0 {
                         let i = bits.trailing_zeros() as usize;
                         bits &= bits - 1;
+                        let def = if m[c][0] >> i & 1 != 0 {
+                            2
+                        } else {
+                            (by_piece >> i & 1) as usize
+                        };
                         push(
-                            out,
+                            &mut out,
                             c,
                             Piece::from_packed(tile.piece[i]).piece_type(),
-                            |q| q * PER_PIECE + k * DEFENCES + defence(i),
+                            |q| q * PER_PIECE + k * DEFENCES + def,
                         );
                     }
                 }
@@ -469,7 +288,7 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
     });
     for (royal, checks) in fc.checkers.iter().enumerate() {
         for &(p, safe) in &checks.pieces {
-            push(out, 1 - royal, p.piece_type(), |q| {
+            push(&mut out, 1 - royal, p.piece_type(), |q| {
                 NUM_SAFETY + q * 2 + usize::from(safe)
             });
         }
@@ -479,18 +298,21 @@ pub fn relation_rows(game: &GameState, fc: &FeatureCollector, out: &mut Rows) {
             for (k, n) in counts.into_iter().enumerate() {
                 let Some(n) = n else { continue };
                 let r = NUM_CHECKED + k * NUM_BUCKETS + ESCAPES[n as usize];
-                out.push((r + royal * 4 * NUM_BUCKETS) as u16);
+                out[royal].push(r as u16);
+                out[1 - royal].push((r + 4 * NUM_BUCKETS) as u16);
             }
         }
     }
+    out
 }
 
-/// Adds the row `f(type index, own pieces first)` of a piece of colour `c`.
+/// Adds the row `f(type index, own pieces first)` of a piece of colour `c` to both views.
 #[inline]
 fn push(out: &mut Rows, c: usize, t: PieceType, f: impl Fn(usize) -> usize) {
     let t = (t as usize).wrapping_sub(2);
     if t < NT {
-        out.push(f(c * NT + t) as u16);
+        out[c].push(f(t) as u16);
+        out[1 - c].push(f(NT + t) as u16);
     }
 }
 
@@ -524,16 +346,16 @@ mod tests {
     use super::*;
     use crate::Variant;
 
-    fn rows(g: &GameState) -> Vec<u16> {
+    fn rows(g: &GameState) -> Rows {
         let mut fc = FeatureCollector::default();
         crate::evaluation::base::evaluate_inner_traced(g, &mut fc);
-        let mut r = Rows::default();
-        relation_rows(g, &fc, &mut r);
-        r.list()
+        let mut r = relation_rows(g, &fc);
+        r.iter_mut().for_each(|r| r.sort_unstable());
+        r
     }
 
     /// The attacked pieces' rows, found by testing every pair of pieces.
-    fn safety_by_pairs(g: &GameState) -> Vec<u16> {
+    fn safety_by_pairs(g: &GameState) -> Rows {
         let men: Vec<_> = g
             .board
             .iter_colored()
@@ -569,7 +391,8 @@ mod tests {
                 });
             }
         }
-        out.list()
+        out.iter_mut().for_each(|r| r.sort_unstable());
+        out
     }
 
     /// A queen can check from (5, 7), next to the king: only a defended one takes that square.
@@ -578,8 +401,7 @@ mod tests {
         let left_after_close_check = |defender: &str| {
             let mut g = GameState::new();
             g.setup_position_from_icn(&format!("w 0/100 1 (8|1) K20,1|Q1,3|k5,8|n9,20{defender}"));
-            let mut black = rows(&g);
-            mirror(&mut black);
+            let black = &rows(&g)[1];
             let first = NUM_CHECKED as u16;
             black
                 .iter()
@@ -622,7 +444,8 @@ mod tests {
                         continue;
                     }
                     let mut got = rows(&g);
-                    got.retain(|r| (*r as usize) < NUM_SAFETY);
+                    got.iter_mut()
+                        .for_each(|r| r.retain(|r| (*r as usize) < NUM_SAFETY));
                     assert_eq!(got, safety_by_pairs(&g), "{variant:?}");
                     checked += 1;
                 }
@@ -636,7 +459,7 @@ mod tests {
         let check = |icn: &str| {
             let mut g = GameState::new();
             g.setup_position_from_icn(icn);
-            rows(&g)
+            rows(&g)[0]
                 .iter()
                 .filter(|&&r| r as usize >= NUM_SAFETY)
                 .map(|&r| r as usize - NUM_SAFETY)

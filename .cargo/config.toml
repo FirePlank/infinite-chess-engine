@@ -11,8 +11,6 @@ rustflags = [
     "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
     # Drops the file/line/column strings panics embed; smaller binary, same code.
     "-Z", "location-detail=none",
-    # LLVM inlines far less for wasm by default; 600 is 1.6% faster, 1000 is not better.
-    "-C", "llvm-args=-inline-threshold=600",
     "-C", "link-arg=--shared-memory",
     "-C", "link-arg=--max-memory=536870912",
     "-C", "link-arg=--import-memory",

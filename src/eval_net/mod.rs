@@ -56,25 +56,6 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
     nn.blend(game, fc, &x, score + sign * r)
 }
 
-/// A specialized evaluator's side-to-move `score` blended with the board net trained on its
-/// variant, when there is one. The net reads the evaluator's own inputs, so it costs no
-/// second pass over the board.
-#[inline]
-pub fn variant_blend(
-    game: &crate::game::GameState,
-    layout: &variant_features::VariantLayout,
-    feats: &variant_features::VariantFeatures,
-    score: i32,
-) -> i32 {
-    let Some((net, share)) = nnue::variant_nnue(game.eval_kind) else {
-        return score;
-    };
-    let mut x = [0i16; nnue::DENSE];
-    x[..layout.len()].copy_from_slice(&feats.x[..layout.len()]);
-    layout.to_perspective(&mut x[..layout.len()], game.turn == crate::board::PlayerColor::Black);
-    net.blend_at(share, game, None, &x, score)
-}
-
 /// Capped net residual in centipawns, White-ahead.
 #[inline]
 pub fn residual_white(game: &crate::game::GameState, fc: &FeatureCollector) -> i32 {
