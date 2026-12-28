@@ -168,7 +168,7 @@ fn bounded_drawish_scale_inner(game: &GameState, eval: i32, world_size: i64) -> 
 fn apply_rule50_damping(game: &GameState, raw_eval: i32, mop_up_active: bool) -> i32 {
     match game.game_rules.move_rule_limit {
         Some(limit) if limit > 0 => {
-            let divisor = 2 * limit as i32 - 1;
+            let divisor = 3 * limit as i32 - 1;
             let clock = (game.halfmove_clock as i32).min(divisor);
             let dampable = if mop_up_active {
                 raw_eval.clamp(-RULE50_DAMP_CAP, RULE50_DAMP_CAP)
@@ -419,10 +419,10 @@ mod tests {
         assert!(eval_100 > 0, "Eval should not drop to 0 at the limit");
 
         // Only a capped slice of the eval is damped:
-        // delta(clock) = min(|eval_0|, cap) * clock / (2 * limit - 1)
+        // delta(clock) = min(|eval_0|, cap) * clock / (3 * limit - 1)
         let dampable = eval_0.clamp(-RULE50_DAMP_CAP, RULE50_DAMP_CAP);
         let delta_50 = eval_0 - eval_50;
-        let expected_delta_50 = (dampable * 50) / 199;
+        let expected_delta_50 = (dampable * 50) / 299;
         assert!(
             (delta_50 - expected_delta_50).abs() < 2,
             "Delta 50: expected {}, got {}",
@@ -431,7 +431,7 @@ mod tests {
         );
 
         let delta_100 = eval_0 - eval_100;
-        let expected_delta_100 = (dampable * 100) / 199;
+        let expected_delta_100 = (dampable * 100) / 299;
         assert!(
             (delta_100 - expected_delta_100).abs() < 2,
             "Delta 100: expected {}, got {}",
