@@ -14,6 +14,32 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 
 The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` to `v8.4.0` have not been played head to head, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
 
+## v9.1.0 (2026-12-28)
+[compare to v9.0.0](https://github.com/FirePlank/infinite-chess-engine/compare/v9.0.0...v9.1.0)
+
+**It is about 167 Elo better than v9.0.0.**
+
+### Added
+- Chess and Obstocean have NNUEs of their own (+144 +/- 23 in those two)
+- The NNUE sees how each piece is defended, and pieces standing alone between a slider and its king (+27.4 +/- 9.9)
+- Quiet moves are also ordered by a history of their from and to squares, and captures by the captured piece's square (+5.2 +/- 6.0)
+
+### Changed
+- The NNUE is trained to copy the average of several nets (+12.7 +/- 6.7), then of twelve with computed weights (+14.2 +/- 6.5), then for longer (+5.4 +/- 5.4)
+- The NNUE is 192 wide instead of 128 (+21.2 +/- 7.8), with finer rounding steps (+7.6 +/- 5.3)
+- Attacked pieces move away first, and nodes without a table move are reduced less (+33.5 +/- 10.4)
+- Each variant has its own time pace (+11.9 +/- 6.4), and time use follows the lead on the clock (+12.0 +/- 6.8)
+- Search settings are tuned three more times (+14.1 +/- 6.5, +9.4 +/- 6.1, +18.0 +/- 7.8)
+- Evaluation settings are tuned three times (+12.5 +/- 5.9, +2.9 +/- 5.3, +4.1 +/- 5.4)
+- The browser build is about 8% faster at the same net size
+
+### Removed
+- Nine search rules without a measurable effect (+4.1 +/- 6.1)
+
+### Fixed
+- The NNUE was trained on games stopped at the move limit as draws, even when one side was winning (+34.3 +/- 9.5)
+- A line shown with an ordinary score could run into checkmate
+
 ## v9.0.0 (2026-12-26)
 [compare to v8.5.0](https://github.com/FirePlank/infinite-chess-engine/compare/v8.5.0...v9.0.0)
 
