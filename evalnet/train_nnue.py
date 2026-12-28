@@ -40,6 +40,8 @@ BUCKET_EDGES = np.array([6, 8, 11, 14, 17, 21, 26])
 NT, AXIS2, PAWN_T = 20, 225, 19
 STANDALONE_TAG = 0x0053_4100_0000_0000
 FT_WMAX = 0.375
+# A drawn game with a record at this ply or later was stopped by the match program's move limit.
+CAP_PLY, SCORE_K = 286, 532.0
 S1, S2 = 7, 7
 
 
@@ -49,6 +51,26 @@ def rec_dtype(dense):
         ("vid", "u1"), ("source", "u1"), ("pad", "u1"), ("n0", "<u2"), ("n1", "<u2"),
         ("gid", "<u4"), ("ply", "<u2"), ("nn", "<i2"),
     ])
+
+
+def uncap_draws(rec):
+    """Match games stop at 300 plies and count as draws there, whoever was winning. Such a game
+    (a draw with a record in its last few plies) gets the result its last four search scores
+    expect instead. `rec` needs a float `wdl`, 0 to 2 for the side to move; returns the number
+    of records changed."""
+    order = np.lexsort((rec["ply"], rec["gid"]))
+    gid, ply, wdl = rec["gid"][order], rec["ply"][order], rec["wdl"][order]
+    white = np.where(ply % 2 == 0, 1.0, -1.0)
+    score = np.clip(rec["teacher"][order].astype(np.float64), -3000, 3000) * white
+    first = np.concatenate([[0], np.nonzero(np.diff(gid))[0] + 1])
+    end = np.append(first[1:], len(gid))
+    last4 = np.minimum(4, end - first)
+    total = np.concatenate([[0], np.cumsum(score)])
+    mean = (total[end] - total[end - last4]) / last4
+    capped = np.repeat((ply[end - 1] >= CAP_PLY) & (wdl[end - 1] == 1), end - first)
+    expect = np.repeat(np.tanh(mean / (2 * SCORE_K)), end - first)
+    rec["wdl"][order[capped]] = (1 + expect * white)[capped]
+    return int(capped.sum())
 
 
 def load_sets(specs, device, max_records=0, sample=1.0, seed=1, td=None):
@@ -76,7 +98,8 @@ def load_sets(specs, device, max_records=0, sample=1.0, seed=1, td=None):
             sel = np.nonzero(keep_game[gid])[0]
         else:
             sel = np.arange(len(rec_all))
-        small = [(n, rec_all.dtype.fields[n][0]) for n in rec_all.dtype.names if n != "x"]
+        small = [(n, np.float32 if n == "wdl" else rec_all.dtype.fields[n][0])
+                 for n in rec_all.dtype.names if n != "x"]
         rec = np.empty(len(sel), dtype=small)
         # What the result half of the training target reads: the bare result, or the set's own
         # game-course targets (game_course.py), one column per decay.
@@ -105,10 +128,12 @@ def load_sets(specs, device, max_records=0, sample=1.0, seed=1, td=None):
         sp = np.concatenate(sp_parts) if sp_parts else np.zeros(0, np.uint16)
         lens = rec["n0"].astype(np.int64) + rec["n1"].astype(np.int64)
         off = np.concatenate([[0], np.cumsum(lens)[:-1]])
+        capped = uncap_draws(rec) if len(rec) else 0
         del rec_all, sp_all
         parts.append((rec, x, sp, off, float(w or 1), si, nonpawn, course))
         print(f"{prefix}: {len(rec):,} records x{float(w or 1):g}, {len(sp) / max(len(rec), 1):.1f} features each"
-              + (", game-course targets" if course is not None else ""))
+              + (", game-course targets" if course is not None else "")
+              + (f", {capped:,} from games stopped at the move limit" if capped else ""))
     return meta, parts
 
 
