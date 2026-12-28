@@ -523,16 +523,6 @@ impl<'a> TranspositionTableRef<'a> {
     }
 
     #[inline]
-    pub fn probe_move(&self, _hash: u64) -> Option<Move> {
-        match self {
-            #[cfg(feature = "multithreading")]
-            Self::Shared(tt) => tt.probe_move(_hash),
-            #[allow(unreachable_patterns)]
-            _ => None,
-        }
-    }
-
-    #[inline]
     pub fn penalize(&self, _hash: u64, _penalty: u8) {
         match self {
             #[cfg(feature = "multithreading")]
@@ -2002,123 +1992,27 @@ impl Searcher {
             .join(" ")
     }
 
-    /// Extract PV by following TT moves (for display only)
-    /// Uses a cloned GameState to avoid corrupting the original board
-    pub fn extract_pv_from_tt(&self, game: &mut GameState, max_len: usize) -> Vec<Move> {
-        let mut pv = Vec::with_capacity(max_len);
-        let mut temp_game = game.clone();
-        let mut seen_hashes = Vec::with_capacity(max_len);
-
-        for _ in 0..max_len {
-            let hash = temp_game.hash;
-            if seen_hashes.contains(&hash) {
-                break;
-            }
-            seen_hashes.push(hash);
-
-            let tt_move = if let Some(m) = self.tt.probe_move(hash) {
-                Some(m)
-            } else {
-                #[cfg(feature = "multithreading")]
-                {
-                    SHARED_TT.get().and_then(|tt| tt.probe_move(hash))
-                }
-                #[cfg(not(feature = "multithreading"))]
-                None
-            };
-
-            if let Some(m) = tt_move {
-                // Validate that the move is still valid on the current board position
-                let piece_at_from = temp_game.board.get_piece(m.from.x, m.from.y);
-                if piece_at_from.is_none() || piece_at_from != Some(m.piece) {
-                    break;
-                }
-
-                temp_game.make_move(&m);
-                if temp_game.is_move_illegal() {
-                    break;
-                }
-                pv.push(m);
-            } else {
-                break;
-            }
-        }
-        pv
-    }
-
-    /// Extract the PV line (for internal use by MultiPV single-line path)
-    pub fn extract_pv_only(&self, game: &mut GameState, depth: usize) -> Vec<Move> {
-        // Just extract moves from pv_table without making them on the board
-        // This is safe because we're only reading, not modifying game state
-        let mut pv = Vec::with_capacity(self.pv_length[0].min(depth));
-        for i in 0..self.pv_length[0].min(depth) {
-            if let Some(m) = self.pv_table[i] {
-                pv.push(m);
-            } else {
-                break;
-            }
-        }
-
-        // Only extend with TT moves if we have room and the PV is short
-        if pv.len() < depth {
-            // Clone game state for TT probing to avoid corrupting the original
-            let mut temp_game = game.clone();
-
-            // First, advance temp_game to the end of the current PV
-            // Validate each move before making it
-            for m in &pv {
-                let piece_at_from = temp_game.board.get_piece(m.from.x, m.from.y);
-                if piece_at_from.is_none() || piece_at_from != Some(m.piece) {
-                    // PV is invalid, return what we have so far (empty safe)
-                    return pv;
-                }
-                temp_game.make_move(m);
-            }
-
-            // Now probe TT to extend
-            let mut seen_hashes = Vec::with_capacity(depth);
-            for _ in pv.len()..depth {
-                let hash = temp_game.hash;
-                if seen_hashes.contains(&hash) {
-                    break;
-                }
-                seen_hashes.push(hash);
-
-                let tt_move = if let Some(m) = self.tt.probe_move(hash) {
-                    Some(m)
-                } else {
-                    #[cfg(feature = "multithreading")]
-                    {
-                        SHARED_TT.get().and_then(|tt| tt.probe_move(hash))
-                    }
-                    #[cfg(not(feature = "multithreading"))]
-                    None
-                };
-
-                if let Some(m) = tt_move {
-                    // Validate that the move is still valid on the current board position
-                    let piece_at_from = temp_game.board.get_piece(m.from.x, m.from.y);
-                    if piece_at_from.is_none() || piece_at_from != Some(m.piece) {
-                        break;
-                    }
-
-                    temp_game.make_move(&m);
-                    if temp_game.is_move_illegal() {
-                        // Don't add illegal moves to PV
-                        break;
-                    }
-                    pv.push(m);
-                } else {
-                    break;
-                }
-            }
-        }
+    /// The line the search found, made longer from the table up to `depth` moves when short.
+    pub fn extract_pv_only(&self, game: &GameState, depth: usize, score: i32) -> Vec<Move> {
+        let mut pv: Vec<Move> = self.pv_table[..self.pv_length[0].min(depth)]
+            .iter()
+            .map_while(|m| *m)
+            .collect();
+        self.extend_pv_with_tt(game, &mut pv, depth, score);
         pv
     }
 
     /// Extends a root PV line in place to `target_len` moves by walking TT moves from
-    /// its end position, validating each and guarding against TT cycles.
-    pub fn extend_pv_with_tt(&self, game: &GameState, pv: &mut Vec<Move>, target_len: usize) {
+    /// its end position, validating each and guarding against TT cycles. Only with moves
+    /// a search settled on: a bound's move may be one of many that failed, and lines went
+    /// on with blunders up to a mate their score knew nothing of.
+    pub fn extend_pv_with_tt(
+        &self,
+        game: &GameState,
+        pv: &mut Vec<Move>,
+        target_len: usize,
+        score: i32,
+    ) {
         if pv.len() >= target_len {
             return;
         }
@@ -2128,8 +2022,7 @@ impl Searcher {
 
         // Advance to the end of the existing line, validating each move.
         for m in pv.iter() {
-            let piece_at_from = temp_game.board.get_piece(m.from.x, m.from.y);
-            if piece_at_from.is_none() || piece_at_from != Some(m.piece) {
+            if temp_game.board.get_piece(m.from.x, m.from.y) != Some(m.piece) {
                 return; // Line no longer replayable; leave it as-is.
             }
             seen_hashes.push(temp_game.hash);
@@ -2137,6 +2030,7 @@ impl Searcher {
         }
 
         // Walk TT moves from here.
+        let mating = is_decisive(score);
         while pv.len() < target_len {
             let hash = temp_game.hash;
             if seen_hashes.contains(&hash) {
@@ -2144,20 +2038,16 @@ impl Searcher {
             }
             seen_hashes.push(hash);
 
-            let tt_move = if let Some(m) = self.tt.probe_move(hash) {
-                Some(m)
-            } else {
-                #[cfg(feature = "multithreading")]
-                {
-                    SHARED_TT.get().and_then(|tt| tt.probe_move(hash))
-                }
-                #[cfg(not(feature = "multithreading"))]
-                None
-            };
+            let tt_move = self.tt.probe_line_move(hash, mating);
+            #[cfg(feature = "multithreading")]
+            let tt_move = tt_move.or_else(|| {
+                SHARED_TT
+                    .get()
+                    .and_then(|tt| tt.probe_line_move(hash, mating))
+            });
 
             let Some(m) = tt_move else { break };
-            let piece_at_from = temp_game.board.get_piece(m.from.x, m.from.y);
-            if piece_at_from.is_none() || piece_at_from != Some(m.piece) {
+            if temp_game.board.get_piece(m.from.x, m.from.y) != Some(m.piece) {
                 break;
             }
             temp_game.make_move(&m);
@@ -2169,8 +2059,8 @@ impl Searcher {
     }
 
     /// Format current searcher's PV as string
-    pub fn format_pv(&self, game: &mut GameState, depth: usize) -> String {
-        let pv = self.extract_pv_only(game, depth);
+    pub fn format_pv(&self, game: &GameState, depth: usize, score: i32) -> String {
+        let pv = self.extract_pv_only(game, depth, score);
         self.format_pv_line(&pv)
     }
 
@@ -2202,7 +2092,7 @@ impl Searcher {
         #[cfg(not(feature = "multithreading"))]
         let tt_fill = self.tt.fill_permille();
         let score_str = self.format_score(score);
-        let pv = self.format_pv(game, depth);
+        let pv = self.format_pv(game, depth, score);
 
         #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
         {
@@ -3133,7 +3023,7 @@ pub fn get_best_moves_multipv(
         if multi_pv == 1 {
             let mut lines: Vec<PVLine> = Vec::with_capacity(1);
             if let Some((best_move, score)) = search_with_searcher(searcher, game, max_depth) {
-                let pv = searcher.extract_pv_only(game, max_depth);
+                let pv = searcher.extract_pv_only(game, max_depth, score);
                 // The last fully searched depth: seldepth is a different measure, and a
                 // time stop leaves it at the interrupted iteration's reset value.
                 let depth = searcher.completed_depth.clamp(1, max_depth.max(1));
@@ -3714,7 +3604,7 @@ pub(crate) fn get_best_moves_multipv_impl(
                 .filter(|_| !forgotten_mate)
             {
                 let mut pv = pv.clone();
-                searcher.extend_pv_with_tt(game, &mut pv, depth);
+                searcher.extend_pv_with_tt(game, &mut pv, depth, *score);
                 best_lines.push(PVLine {
                     mv: *mv,
                     score: *score,

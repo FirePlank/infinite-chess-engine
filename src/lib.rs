@@ -643,7 +643,7 @@ impl Engine {
         crate::search::GLOBAL_SEARCHER.with(|cell| {
             let opt = cell.borrow();
             if let Some(searcher) = opt.as_ref() {
-                searcher.format_pv(&mut self.game, depth)
+                searcher.format_pv(&self.game, depth, searcher.prev_score)
             } else {
                 String::new()
             }
