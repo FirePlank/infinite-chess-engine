@@ -30,7 +30,7 @@ pub const PROMO_BANDS: usize = 8;
 /// Features kept in the incremental accumulators; the relation rows follow them.
 pub const NUM_KEPT: usize = NUM_BOARD + 2 * PROMO_BANDS * AXIS;
 pub const NUM_SPARSE: usize = NUM_KEPT + relations::NUM_RELATIONS;
-pub const ACC: usize = 128;
+pub const ACC: usize = 192;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
 pub const QA: i16 = 64;
