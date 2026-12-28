@@ -1,9 +1,9 @@
 {
-  "name": "711_wide_net",
-  "old": "e66a27b3",
+  "name": "712_eval_settings",
+  "old": "b9b9d5c3",
   "games": 6000,
   "shards": 38,
-  "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
+  "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch,Chess,Obstocean",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,

@@ -1111,6 +1111,8 @@ pub struct Searcher {
 
     // Previous iteration score for aspiration windows
     pub prev_score: i32,
+    /// Added to the evaluation for each side to move: less for the side ahead at the root.
+    pub optimism: [i32; 2],
 
     // Search noise parameters, used to decorrelate paired SPRT games.
     pub noise_amp: i32,
@@ -1297,6 +1299,7 @@ impl Searcher {
             eval_stack: vec![0; MAX_PLY],
             best_move_root: None,
             prev_score: 0,
+            optimism: [0; 2],
             noise_amp: 0,
             seed: 0,
             rng: Prng::new(0),
@@ -1432,6 +1435,7 @@ impl Searcher {
 
         // Reset iterative deepening state
         self.prev_score = 0;
+        self.optimism = [0; 2];
         self.prev_iteration_pv.clear();
         self.completed_depth = 0;
         self.root_front = None;
@@ -1896,16 +1900,16 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * 26
-                + opp_corr * 17
-                + minor_corr * 21
-                + mat_corr * 22
-                + lastmove_corr * 26)
+            (nonpawn_corr * 22
+                + opp_corr * 14
+                + minor_corr * 18
+                + mat_corr * 19
+                + lastmove_corr * 23)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - 5;
+        let corrected = raw_eval + total_correction - 2 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -1967,10 +1971,9 @@ impl Searcher {
         *minor_entry = (*minor_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
 
         let lastmove_idx = prev_move_idx & LASTMOVE_CORRHIST_MASK;
-        let lm_weight = weight.min(120);
         let lm_entry = &mut self.lastmove_corrhist[color_idx][lastmove_idx];
-        *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - lm_weight) as i64
-            + scaled_diff as i64 * lm_weight as i64)
+        *lm_entry = ((*lm_entry as i64 * (CORRHIST_WEIGHT_SCALE - weight) as i64
+            + scaled_diff as i64 * weight as i64)
             / CORRHIST_WEIGHT_SCALE as i64) as i32;
         *lm_entry = (*lm_entry).clamp(-CORRHIST_LIMIT, CORRHIST_LIMIT);
     }
@@ -2490,6 +2493,13 @@ fn search_with_searcher(
             // First iteration: full window
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
+            let lead = searcher.prev_score.clamp(-2000, 2000);
+            let lean = 20 * lead / (lead.abs() + 200);
+            searcher.optimism = if game.turn == PlayerColor::White {
+                [-lean, lean]
+            } else {
+                [lean, -lean]
+            };
             let asp_win = aspiration_window();
             let mut alpha = searcher.prev_score - asp_win;
             let mut beta = searcher.prev_score + asp_win;
@@ -4687,7 +4697,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             (tt_data_bound as u8 & TTFlag::UpperBound as u8) != 0
         };
 
-        let node_type_matches = (cut_node == fails_high) || depth > 5;
+        let node_type_matches = (cut_node == fails_high) || depth > 4;
 
         // Graph history interaction workaround: don't cutoff at high rule50
         let rule50_threshold = (searcher.move_rule_limit as u32).saturating_sub(4);
