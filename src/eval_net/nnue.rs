@@ -45,10 +45,10 @@ fn men(game: &GameState) -> i32 {
     i32::from(game.white_piece_count + game.black_piece_count).clamp(8, 40)
 }
 
-/// The NNUE's share of the blended score, in percent: 80 on an empty board, 92 on a full one.
+/// The NNUE's share of the blended score, in percent: 79 on an empty board, 95 on a full one.
 #[inline]
 pub fn share(game: &GameState) -> i32 {
-    77 + men(game) * 3 / 8
+    75 + men(game) / 2
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";

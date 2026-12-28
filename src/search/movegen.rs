@@ -13,8 +13,8 @@ const GOOD_QUIET_THRESHOLD: i32 = -14000;
 
 /// Depth-staged tight generation: at remaining depth <= this, quiet slider
 /// candidates are capped per ray (short-range + king-aligned always survive).
-const TIGHT_GEN_DEPTH: i32 = 5;
-const TIGHT_GEN_RAY_CAP: usize = 4;
+const TIGHT_GEN_DEPTH: i32 = 3;
+const TIGHT_GEN_RAY_CAP: usize = 3;
 
 /// Stages of move generation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

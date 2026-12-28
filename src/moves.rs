@@ -3427,8 +3427,8 @@ fn generate_sliding_moves_impl(
                 continue;
             }
 
-            // A ray stopped by a piece within twelve squares is short on any board.
-            if small_board || closest_dist <= 12 {
+            // A ray stopped by a piece within eight squares is short on any board.
+            if small_board || closest_dist <= 8 {
                 for d in 1..=max_dist {
                     let is_capture = d == closest_dist && closest_is_enemy;
                     if (gen_type == MoveGenType::Captures && !is_capture)
@@ -3804,8 +3804,12 @@ fn generate_sliding_moves_impl(
 
                     // 4. Final Filtering & Cache Storage
                     let mut shared_targets = Vec::with_capacity(dist_counts.len());
-                    // The neighbouring square always counts.
-                    shared_targets.push(1);
+                    // Always add short-range wiggle room targets (up to max_dist)
+                    for d in 1..=ENEMY_WIGGLE {
+                        if d <= max_dist {
+                            shared_targets.push(d);
+                        }
+                    }
                     if closest_dist < i64::MAX && closest_is_enemy {
                         shared_targets.push(closest_dist);
                     }
@@ -3863,7 +3867,7 @@ fn generate_sliding_moves_impl(
 
                 // Tight generation: past short range, non-king-aligned quiet
                 // destinations count against the per-ray cap, and none past its radius.
-                if ray_cap > 0 && d > 1 && raw & CAP_EXEMPT == 0 {
+                if ray_cap > 0 && d > ENEMY_WIGGLE && raw & CAP_EXEMPT == 0 {
                     let king_aligned = ek_ref.is_some_and(|ek| {
                         let ax = ek.x - sq_x;
                         let ay = ek.y - sq_y;
