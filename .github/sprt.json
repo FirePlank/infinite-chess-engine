@@ -1,9 +1,9 @@
 {
-  "name": "v900_vs_main",
-  "old": "a01a201ad36614ffb50c9f4ff691694c7516ac0f",
-  "games": 4000,
+  "name": "719_net",
+  "old": "61090e78",
+  "games": 6000,
   "shards": 38,
-  "variants": "Chess,Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Obstocean,Palace,Pawn_Horde,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
+  "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,

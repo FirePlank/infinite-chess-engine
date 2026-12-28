@@ -3,7 +3,7 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
-use super::{LOW_PLY_HISTORY_SIZE, PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
+use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures, get_quiet_moves_into};
@@ -645,7 +645,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(target_idx))
+                .and_then(|row| row.get(crate::search::capto(target_idx, &m.to)))
                 .copied()
                 .unwrap_or(0);
 
@@ -663,7 +663,7 @@ impl StagedMoveGen {
             let cap_hist = searcher
                 .capture_history
                 .get(pt_idx)
-                .and_then(|row| row.get(PieceType::Pawn as usize))
+                .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
                 .copied()
                 .unwrap_or(0);
             10 * victim_val - attacker_val + (cap_hist / 8)
@@ -752,7 +752,7 @@ impl StagedMoveGen {
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
         let cur_to_hash = hash_coord_16(m.to.x, m.to.y);
 
-        const CONT_WEIGHTS: [i32; 3] = [1024, 712, 410];
+        const CONT_WEIGHTS: [i32; 3] = [1024, 675, 410];
         for &(idx, prev_cap, prev_ic, prev_piece, prev_to_h) in &self.cont_history_indices {
             // Access: cont_history[idx][prev_cap][prev_ic][prev_piece][prev_to_h][cur_from_hash][cur_to_hash]
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
@@ -766,20 +766,24 @@ impl StagedMoveGen {
             score += 24000;
         }
 
-        if self.ply < LOW_PLY_HISTORY_SIZE {
-            let move_hash = crate::search::low_ply_key(m);
-            unsafe {
-                if let Some(row) = searcher.low_ply_history.get(self.ply) {
-                    let val = *row.get_unchecked(move_hash);
-                    score += 6 * val / (1 + self.ply as i32);
-                }
-            }
+        score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
+            [crate::search::from_to_key(m)]
+            * 7
+            / 4;
+
+        // Moving an attacked piece away saves material, so order it early or LMR and
+        // LMP bury the defensive resource.
+        let mover_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
+        if mover_val >= 250
+            && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
+        {
+            score += (mover_val * 45).min(60000);
         }
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and
         // unlike dest-hashed history this signal does not alias at deep nodes. Gated to
-        // depth >= 4, since the shallow nodes are the bulk of the tree.
-        if self.depth >= 4 {
+        // depth >= 2, since the nodes at depth 1 are the bulk of the tree.
+        if self.depth >= 2 {
             let mover = m
                 .promotion
                 .map(|pt| crate::board::Piece::new(pt, m.piece.color()))
@@ -831,30 +835,15 @@ impl StagedMoveGen {
                 }
             };
             if best_vv > 0 {
-                let mut q = best_vv * 6;
                 // Undefended victim: no piece of the victim's color covers its square.
-                if let Some(sq) = best_sq
+                let weight = if let Some(sq) = best_sq
                     && !self.square_attacked_memo(game, &sq, &self.memo_victim, m.piece.color())
                 {
-                    q *= 2;
-                }
-                score += q.min(12000);
-            }
-
-            // Moving a valuable piece off an attacked square saves material, so order
-            // it early or LMR and LMP bury the defensive resource.
-            let mover_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
-            if mover_val >= 250
-                && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
-                && !crate::moves::is_square_attacked(
-                    &game.board,
-                    &m.to,
-                    m.piece.color().opponent(),
-                    &game.spatial_indices,
-                )
-                && !Self::attacked_through_origin(game, m)
-            {
-                score += (mover_val * 5).min(10000);
+                    23
+                } else {
+                    18
+                };
+                score += (best_vv * weight).min(36000);
             }
         }
 
@@ -906,32 +895,6 @@ impl StagedMoveGen {
             // Quiet: use history
             self.score_quiet(game, searcher, m)
         }
-    }
-
-    /// A piece retreating along the line it is attacked on still stands on that line:
-    /// the pre-move board hides the attacker behind the mover's own origin.
-    fn attacked_through_origin(game: &GameState, m: &Move) -> bool {
-        let (dx, dy) = (m.from.x - m.to.x, m.from.y - m.to.y);
-        if !(dx == 0 || dy == 0 || dx.abs() == dy.abs()) {
-            return false;
-        }
-        let (sx, sy) = (dx.signum(), dy.signum());
-        let ortho = sx == 0 || sy == 0;
-        game.spatial_indices
-            .find_first_blocker(m.from.x, m.from.y, sx, sy)
-            .is_some_and(|(_, _, p)| {
-                p.color() == m.piece.color().opponent()
-                    && if ortho {
-                        crate::attacks::is_ortho_slider(p.piece_type())
-                    } else {
-                        crate::attacks::is_diag_slider(p.piece_type())
-                    }
-            })
-            && crate::evaluation::base::is_clear_line_between_fast(
-                &game.spatial_indices,
-                &m.to,
-                &m.from,
-            )
     }
 
     /// Is the ray between two aligned squares clear once `vacated` is emptied?

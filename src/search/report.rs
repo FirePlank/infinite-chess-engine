@@ -11,7 +11,7 @@ use crate::game::GameState;
 pub fn report_scale(game: &GameState) -> i32 {
     match eval_kind::detect(game) {
         EvalKind::Generic => 400,
-        EvalKind::Chess => 300,
+        EvalKind::Chess => 240,
         EvalKind::Obstocean => 375,
         EvalKind::PawnHorde => 260,
     }
@@ -47,7 +47,7 @@ mod tests {
             report_scale(&game)
         };
         assert_eq!(scale(crate::Variant::Classical), 400);
-        assert_eq!(scale(crate::Variant::Chess), 300);
+        assert_eq!(scale(crate::Variant::Chess), 240);
         assert_eq!(scale(crate::Variant::Obstocean), 375);
         assert_eq!(scale(crate::Variant::PawnHorde), 260);
     }

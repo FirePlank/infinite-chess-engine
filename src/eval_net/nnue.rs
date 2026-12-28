@@ -12,9 +12,10 @@
 //! any order, so this always equals a rebuild. The relation rows are added to a copy.
 
 use super::features::{FeatureCollector, TAC_NET_INPUTS, tac_net_schema_hash};
-use super::relations::{self, relation_rows};
+use super::relations;
 use super::weights::{EvalNetWeights, pad32};
 use crate::board::{Piece, PieceType, PlayerColor};
+use crate::evaluation::eval_kind::EvalKind;
 use crate::game::GameState;
 use once_cell::sync::Lazy;
 
@@ -29,22 +30,30 @@ pub const PROMO_BANDS: usize = 8;
 /// Features kept in the incremental accumulators; the relation rows follow them.
 pub const NUM_KEPT: usize = NUM_BOARD + 2 * PROMO_BANDS * AXIS;
 pub const NUM_SPARSE: usize = NUM_KEPT + relations::NUM_RELATIONS;
-pub const ACC: usize = 128;
+pub const ACC: usize = 192;
 /// Accumulator units per 1.0 of activation: the head reads them as its integer inputs,
 /// whose float value is x / 64 like every Stage-A input.
 pub const QA: i16 = 64;
 /// The accumulators sum in steps `1 << ACC_SHIFT` times finer than the head reads them in; half a
 /// step of the head's is in the net's biases, so that the shift rounds.
-const ACC_SHIFT: u32 = 2;
+const ACC_SHIFT: u32 = 4;
 pub const DENSE: usize = TAC_NET_INPUTS;
 pub const HEAD_IN: usize = DENSE + 2 * ACC;
-/// The NNUE's share of the blended score, in percent: less with every piece chess does not
-/// have, since it has seen far fewer of each, down to 60.
+/// Coloured pieces on the board, limited to the range the blend scales with.
+#[inline]
+fn men(game: &GameState) -> i32 {
+    i32::from(game.white_piece_count + game.black_piece_count).clamp(8, 40)
+}
+
+/// The NNUE's share of the blended score, in percent: 79 on an empty board, 95 on a full one.
+#[inline]
 pub fn share(game: &GameState) -> i32 {
-    (72 - super::features::unusual_pieces(game) * 3 / 2).max(60)
+    75 + men(game) / 2
 }
 
 const MAGIC: &[u8; 8] = b"AINNUE01";
+/// The same net with only the rows its variant can reach: their count and indices come first.
+const MAGIC_ROWS: &[u8; 8] = b"AINNUE03";
 
 /// Exact offsets within 3 squares, then sign x (4-7, 8-15, 16-63, 64+).
 #[inline]
@@ -179,7 +188,13 @@ pub fn for_each_feature(
             f(pawn_feature(view == PlayerColor::White, k.x, x, p, band) as usize);
         }
     }
-    for &r in &relation_rows(game, fc)[usize::from(view != PlayerColor::White)] {
+    let mut rows = relations::Rows::default();
+    relations::relation_rows(game, fc, &mut rows);
+    let mut rows = rows.list();
+    if view != PlayerColor::White {
+        relations::mirror(&mut rows);
+    }
+    for r in rows {
         f(NUM_KEPT + r as usize);
     }
     true
@@ -215,6 +230,27 @@ unsafe fn rows_avx2<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u
     }
 }
 
+/// Adds (ADD) or subtracts the rows `feats` of the weights `w` into `acc`, wrapping like the
+/// trainer's i16 lanes.
+#[inline]
+fn add_rows<const ADD: bool>(w: &[i16], acc: &mut [i16; ACC], feats: &[u16]) {
+    #[cfg(target_arch = "x86_64")]
+    if super::inference::has_avx2() {
+        unsafe { rows_avx2::<ADD>(w, acc, feats) };
+        return;
+    }
+    for &f in feats {
+        let row = &w[f as usize * ACC..(f as usize + 1) * ACC];
+        for (a, &w) in acc.iter_mut().zip(row) {
+            *a = if ADD {
+                a.wrapping_add(w)
+            } else {
+                a.wrapping_sub(w)
+            };
+        }
+    }
+}
+
 /// Accumulator lanes in the head's steps, clamped to 0..=QA, as bytes.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -246,6 +282,8 @@ const MAX_BACK: usize = 8;
 #[derive(Clone, Copy)]
 struct Entry {
     valid: bool,
+    /// `Nnue::id` of the net the sums belong to.
+    net: u8,
     hash: u64,
     anchors: [(i64, i64); 2],
     acc: [[i16; ACC]; 2],
@@ -254,6 +292,7 @@ struct Entry {
 impl Entry {
     const EMPTY: Entry = Entry {
         valid: false,
+        net: 0,
         hash: 0,
         anchors: [(0, 0); 2],
         acc: [[0; ACC]; 2],
@@ -262,9 +301,29 @@ impl Entry {
 
 thread_local! {
     static STACK: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RELATED: std::cell::RefCell<Related> = std::cell::RefCell::new(Related::default());
+}
+
+/// The relation rows of a thread's last evaluation, summed in both views, and whose they are.
+struct Related {
+    net: Option<u8>,
+    changes: relations::Changes,
+    sum: [[i16; ACC]; 2],
+}
+
+impl Default for Related {
+    fn default() -> Self {
+        Related {
+            net: None,
+            changes: Default::default(),
+            sum: [[0; ACC]; 2],
+        }
+    }
 }
 
 pub struct Nnue {
+    /// Tells the nets apart in the accumulator stack, which they share.
+    id: u8,
     /// `NUM_SPARSE` rows of `ACC` weights, then the zero row.
     ft_w: Box<[i16]>,
     ft_b: [i16; ACC],
@@ -284,26 +343,39 @@ pub fn schema_hash() -> u64 {
 }
 
 impl Nnue {
-    pub fn from_bytes(data: &[u8]) -> Result<Self, &'static str> {
+    pub fn from_bytes(id: u8, data: &[u8]) -> Result<Self, &'static str> {
         let rd = |at: usize| -> Result<u32, &'static str> {
             data.get(at..at + 4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .ok_or("short read")
         };
-        if data.get(..8) != Some(&MAGIC[..]) {
+        let listed = data.get(..8) == Some(&MAGIC_ROWS[..]);
+        if !listed && data.get(..8) != Some(&MAGIC[..]) {
             return Err("bad magic");
         }
         if rd(8)? as usize != NUM_SPARSE || rd(12)? as usize != ACC || rd(16)? as usize != DENSE {
             return Err("layout mismatch");
         }
-        let ft = 20;
-        let n = NUM_SPARSE * ACC;
+        let n_rows = if listed { rd(20)? as usize } else { NUM_SPARSE };
+        let ft = if listed { 24 + 2 * n_rows } else { 20 };
+        let n = n_rows * ACC;
         let i16s = |at: usize, len: usize| -> Result<Vec<i16>, &'static str> {
             let b = data.get(at..at + 2 * len).ok_or("short read (i16[])")?;
             Ok(b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
         };
         let mut ft_w = i16s(ft, n)?;
-        ft_w.resize(n + ACC, 0);
+        if listed {
+            let mut all = vec![0i16; NUM_SPARSE * ACC];
+            for (k, r) in i16s(24, n_rows)?.into_iter().enumerate() {
+                let r = r as u16 as usize;
+                if r >= NUM_SPARSE {
+                    return Err("row out of range");
+                }
+                all[r * ACC..(r + 1) * ACC].copy_from_slice(&ft_w[k * ACC..(k + 1) * ACC]);
+            }
+            ft_w = all;
+        }
+        ft_w.resize((NUM_SPARSE + 1) * ACC, 0);
         let mut ft_b = [0i16; ACC];
         ft_b.copy_from_slice(&i16s(ft + 2 * n, ACC)?);
         let head = EvalNetWeights::from_bytes(&data[ft + 2 * (n + ACC)..], HEAD_IN, schema_hash())?;
@@ -311,6 +383,7 @@ impl Nnue {
             return Err("head must be a perspective net");
         }
         Ok(Nnue {
+            id,
             ft_w: ft_w.into_boxed_slice(),
             ft_b,
             #[cfg(target_arch = "x86_64")]
@@ -319,25 +392,9 @@ impl Nnue {
         })
     }
 
-    /// Adds (ADD) or subtracts the weight rows of `feats` into `acc`, wrapping like the
-    /// trainer's i16 lanes.
     #[inline]
     fn rows<const ADD: bool>(&self, acc: &mut [i16; ACC], feats: &[u16]) {
-        #[cfg(target_arch = "x86_64")]
-        if super::inference::has_avx2() {
-            unsafe { rows_avx2::<ADD>(&self.ft_w, acc, feats) };
-            return;
-        }
-        for &f in feats {
-            let row = &self.ft_w[f as usize * ACC..(f as usize + 1) * ACC];
-            for (a, &w) in acc.iter_mut().zip(row) {
-                *a = if ADD {
-                    a.wrapping_add(w)
-                } else {
-                    a.wrapping_sub(w)
-                };
-            }
-        }
+        add_rows::<ADD>(&self.ft_w, acc, feats);
     }
 
     /// Rebuilds the views not `done` from every piece, in one pass over the board.
@@ -388,7 +445,7 @@ impl Nnue {
                 st.resize(ply + 1, Entry::EMPTY);
             }
             let e = &st[ply];
-            if e.valid && e.hash == hash && e.anchors == anchors {
+            if e.valid && e.net == self.id && e.hash == hash && e.anchors == anchors {
                 return e.acc;
             }
             let mut acc = [[0i16; ACC]; 2];
@@ -399,7 +456,7 @@ impl Nnue {
                 while k > ply.saturating_sub(MAX_BACK) {
                     k -= 1;
                     let ek = &st[k];
-                    if !(ek.valid && ek.hash == game.nnue_log[k].before) {
+                    if !(ek.valid && ek.net == self.id && ek.hash == game.nnue_log[k].before) {
                         continue;
                     }
                     for v in 0..2 {
@@ -435,6 +492,7 @@ impl Nnue {
             }
             st[ply] = Entry {
                 valid: true,
+                net: self.id,
                 hash,
                 anchors,
                 acc,
@@ -443,25 +501,48 @@ impl Nnue {
         })
     }
 
+    /// Adds the relation rows of `game` to both views.
+    fn add_relations(&self, game: &GameState, fc: &FeatureCollector, acc: &mut [[i16; ACC]; 2]) {
+        RELATED.with_borrow_mut(|Related { net, changes, sum }| {
+            let fresh = *net != Some(self.id);
+            if fresh {
+                *net = Some(self.id);
+                *sum = [[0; ACC]; 2];
+            }
+            changes.update(game, fc, fresh);
+            for (view, (a, s)) in acc.iter_mut().zip(sum).enumerate() {
+                if view == 1 {
+                    relations::mirror(&mut changes.added);
+                    relations::mirror(&mut changes.gone);
+                }
+                let w = &self.ft_w[NUM_KEPT * ACC..];
+                add_rows::<true>(w, s, &changes.added);
+                add_rows::<false>(w, s, &changes.gone);
+                for (a, &s) in a.iter_mut().zip(s.iter()) {
+                    *a = a.wrapping_add(s);
+                }
+            }
+        });
+    }
+
     /// Side-to-move score in centipawns, or None when a side has no royal.
     pub fn evaluate(&self, game: &GameState, fc: &FeatureCollector) -> Option<i32> {
-        self.evaluate_dense(game, fc, &super::net_inputs(game, fc, DENSE, true))
+        self.evaluate_dense(game, Some(fc), &super::net_inputs(game, fc, DENSE, true))
     }
 
     /// `evaluate` with the Stage-A perspective inputs already built.
     pub fn evaluate_dense(
         &self,
         game: &GameState,
-        fc: &FeatureCollector,
+        fc: Option<&FeatureCollector>,
         dense: &[i16],
     ) -> Option<i32> {
         let (Some(wk), Some(bk)) = (game.white_royals.first(), game.black_royals.first()) else {
             return None;
         };
         let mut acc = self.accumulators(game, [(wk.x, wk.y), (bk.x, bk.y)]);
-        for (a, rows) in acc.iter_mut().zip(&mut relation_rows(game, fc)) {
-            rows.iter_mut().for_each(|r| *r += NUM_KEPT as u16);
-            self.rows::<true>(a, rows);
+        if let Some(fc) = fc {
+            self.add_relations(game, fc, &mut acc);
         }
         let mut x = [0i16; pad32(HEAD_IN)];
         x[..DENSE].copy_from_slice(&dense[..DENSE]);
@@ -488,10 +569,29 @@ impl Nnue {
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
     #[inline]
     pub fn blend(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16], hce: i32) -> i32 {
+        self.blend_at(share(game), game, Some(fc), dense, hce)
+    }
+
+    /// `blend` with the net's share of the score given; without `fc` the net reads no
+    /// relation rows.
+    #[inline]
+    pub fn blend_at(
+        &self,
+        share: i32,
+        game: &GameState,
+        fc: Option<&FeatureCollector>,
+        dense: &[i16],
+        hce: i32,
+    ) -> i32 {
         match self.evaluate_dense(game, fc, dense) {
             Some(nn) => {
-                let share = share(game);
-                (hce * (100 - share) + nn * share) / 100
+                let v = (hce * (100 - share) + nn * share) / 100;
+                // A lead counts for more on a full board than on an empty one.
+                let v = v * (752 + 3 * men(game)) / 800;
+                // The halves disagree in tense positions, which suit the side that just moved;
+                // more so when the hand-written one is the higher.
+                let apart = (hce - nn).clamp(-600, 600);
+                v - if apart > 0 { apart / 11 } else { -apart / 20 }
             }
             None => hce,
         }
@@ -501,22 +601,41 @@ impl Nnue {
 /// Trained weights; an empty file means no NNUE.
 static NNUE_BYTES: &[u8] = include_bytes!("nnue.bin");
 
-pub static NNUE: Lazy<Option<Nnue>> = Lazy::new(|| {
-    if NNUE_BYTES.is_empty() || super::killed() {
+fn load(id: u8, name: &str, bytes: &[u8]) -> Option<Nnue> {
+    if bytes.is_empty() || super::killed() {
         return None;
     }
-    match Nnue::from_bytes(NNUE_BYTES) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("nnue.bin rejected: {e}");
-            None
-        }
+    Nnue::from_bytes(id, bytes)
+        .inspect_err(|e| eprintln!("{name} rejected: {e}"))
+        .ok()
+}
+
+pub static NNUE: Lazy<Option<Nnue>> = Lazy::new(|| load(0, "nnue.bin", NNUE_BYTES));
+
+/// Board nets trained on one variant's games, blended with that variant's own evaluator.
+static CHESS_NNUE: Lazy<Option<Nnue>> = Lazy::new(|| load(1, "chess_nnue.bin", include_bytes!("chess_nnue.bin")));
+static OBSTOCEAN_NNUE: Lazy<Option<Nnue>> =
+    Lazy::new(|| load(2, "obstocean_nnue.bin", include_bytes!("obstocean_nnue.bin")));
+
+/// The board net of a specialized evaluator and its share of the score, in percent.
+pub fn variant_nnue(kind: EvalKind) -> Option<(&'static Nnue, i32)> {
+    match kind {
+        EvalKind::Chess => CHESS_NNUE.as_ref().map(|n| (n, 45)),
+        EvalKind::Obstocean => OBSTOCEAN_NNUE.as_ref().map(|n| (n, 25)),
+        _ => None,
     }
-});
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shipped_net_loads() {
+        assert!(NNUE.is_some());
+        assert!(variant_nnue(EvalKind::Chess).is_some());
+        assert!(variant_nnue(EvalKind::Obstocean).is_some());
+    }
 
     #[test]
     fn buckets_cover_the_axis() {
@@ -549,6 +668,7 @@ mod tests {
         blob.resize(blob.len() + 16 * HEAD_IN + 16 * 4 + 16 * 16 + 16 * 4 + 16 + 4, 0);
         let head = EvalNetWeights::from_bytes(&blob, HEAD_IN, schema_hash()).unwrap();
         Nnue {
+            id: 0,
             ft_w: ft_w.into_boxed_slice(),
             ft_b: [3; ACC],
             #[cfg(target_arch = "x86_64")]
@@ -675,7 +795,7 @@ mod timing {
         println!("net_inputs {:?}/eval", t.elapsed() / it);
         let t = std::time::Instant::now();
         for _ in 0..it {
-            std::hint::black_box(n.evaluate_dense(std::hint::black_box(&g), &fc, &dense));
+            std::hint::black_box(n.evaluate_dense(std::hint::black_box(&g), Some(&fc), &dense));
         }
         println!("evaluate_dense, cached accumulators {:?}/eval", t.elapsed() / it);
     }
