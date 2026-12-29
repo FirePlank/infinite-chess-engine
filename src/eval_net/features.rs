@@ -415,7 +415,9 @@ impl EvaluationTracer for InputsOnly {
     const WANTS_SCORE: bool = false;
 
     #[inline(always)]
-    fn record(&mut self, _term: &str, _white: i32, _black: i32) {}
+    fn record(&mut self, term: &str, white: i32, black: i32) {
+        self.0.record(term, white, black);
+    }
 
     #[inline]
     fn is_active(&self) -> bool {
@@ -792,9 +794,10 @@ mod tests {
     fn inputs_only_pass_matches_the_full_one() {
         use crate::Variant::*;
         let side = [
-            1, 2, 3, 4, 14, 15, 16, 17, 18, 19, 20, 21, 27, 28, 29, 30, 31, 32, 33, 36, 37,
+            0, 5, 6, 7, 13, 22, 1, 2, 3, 4, 14, 15, 16, 17, 18, 19, 20, 21, 27, 28, 29, 30, 31, 32,
+            33, 36, 37,
         ];
-        let single = (24..37).chain([39, 40, 44]);
+        let single = (2..10).chain(24..45).filter(|&c| c != 43);
         let kept: Vec<usize> = single
             .chain(
                 side.iter()

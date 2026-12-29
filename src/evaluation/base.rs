@@ -1061,11 +1061,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                 if pawns == 0 {
                                     continue;
                                 }
-                                let threats = if !T::WANTS_SCORE {
-                                    0
-                                } else {
-                                    pawn_threats(&game.board, (cx, cy), tile, pawns, white)
-                                };
+                                let threats =
+                                    pawn_threats(&game.board, (cx, cy), tile, pawns, white);
                                 let (up, own, theirs, list) = if white {
                                     w_pawn_threats += threats;
                                     (
@@ -1186,20 +1183,6 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                             k.near += i32::from(k.is_near(x, y));
                                         }
                                     }
-                                }
-                                if !T::WANTS_SCORE && !is_neutral && !crate::attacks::is_slider(pt)
-                                {
-                                    phase += get_piece_phase(pt);
-                                    piece_list.push((x, y, piece));
-                                    slider_cong.push((0, 0));
-                                    if !pt.is_royal() {
-                                        if is_white {
-                                            white_non_pawn_non_royal += 1;
-                                        } else {
-                                            black_non_pawn_non_royal += 1;
-                                        }
-                                    }
-                                    continue;
                                 }
                                 // Attack and defender units for king tropism.
                                 if T::WANTS_SCORE
@@ -1353,7 +1336,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     || pt == PieceType::Knightrider;
 
                                 // Count this slider if it sits within an enemy royal's attack zone.
-                                if is_slider && T::WANTS_SCORE {
+                                if is_slider {
                                     if is_white {
                                         for bk in &black_royal_tropisms {
                                             if (x - bk.x).abs() <= ATTACK_ZONE_RADIUS
@@ -1409,10 +1392,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                             if T::WANTS_SCORE {
                                                 cong.0 += ends_congestion(f, b, x, own);
                                             }
-                                            if T::WANTS_SCORE {
-                                                bonus += slider_threat_bonus(f, own, piece_val)
-                                                    + slider_threat_bonus(b, own, piece_val);
-                                            }
+                                            bonus += slider_threat_bonus(f, own, piece_val)
+                                                + slider_threat_bonus(b, own, piece_val);
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1424,10 +1405,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                             if T::WANTS_SCORE {
                                                 cong.0 += ends_congestion(f, b, y, own);
                                             }
-                                            if T::WANTS_SCORE {
-                                                bonus += slider_threat_bonus(f, own, piece_val)
-                                                    + slider_threat_bonus(b, own, piece_val);
-                                            }
+                                            bonus += slider_threat_bonus(f, own, piece_val)
+                                                + slider_threat_bonus(b, own, piece_val);
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, y, f);
                                                 slider_rays.add(own, y, b);
@@ -1441,10 +1420,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                             if T::WANTS_SCORE {
                                                 cong.1 += ends_congestion(f, b, x, own);
                                             }
-                                            if T::WANTS_SCORE {
-                                                bonus += slider_threat_bonus(f, own, piece_val)
-                                                    + slider_threat_bonus(b, own, piece_val);
-                                            }
+                                            bonus += slider_threat_bonus(f, own, piece_val)
+                                                + slider_threat_bonus(b, own, piece_val);
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1458,10 +1435,8 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                             if T::WANTS_SCORE {
                                                 cong.1 += ends_congestion(f, b, x, own);
                                             }
-                                            if T::WANTS_SCORE {
-                                                bonus += slider_threat_bonus(f, own, piece_val)
-                                                    + slider_threat_bonus(b, own, piece_val);
-                                            }
+                                            bonus += slider_threat_bonus(f, own, piece_val)
+                                                + slider_threat_bonus(b, own, piece_val);
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1502,7 +1477,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                 }
 
                                 // 7. Threat points for urgency
-                                if T::WANTS_SCORE && !is_neutral && !pt.is_royal() {
+                                if !is_neutral && !pt.is_royal() {
                                     const QUEEN_THREAT: i32 = 40;
                                     const ROOK_THREAT: i32 = 15;
                                     const BISHOP_THREAT: i32 = 10;
@@ -1724,8 +1699,11 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                         }
 
                         // Sort pawns for efficient structure evaluation (O(P log P))
-                        sort_squares(white_pawns);
-                        sort_squares(black_pawns);
+                        // The inputs alone need the order only when the pawn cache misses.
+                        if T::WANTS_SCORE {
+                            sort_squares(white_pawns);
+                            sort_squares(black_pawns);
+                        }
 
                         let total_pieces = white_non_pawn_non_royal + black_non_pawn_non_royal;
                         let multiplier_q = (190 - 18 * total_pieces).clamp(10, 100);
@@ -4143,6 +4121,16 @@ pub fn evaluate_pawn_structure_traced<T: EvaluationTracer>(
     }
 
     // Cache miss - compute pawn structure
+    let (mut w_sorted, mut b_sorted);
+    let (white_pawns, black_pawns) = if T::WANTS_SCORE {
+        (white_pawns, black_pawns)
+    } else {
+        w_sorted = SmallVec::<[_; 64]>::from_slice(white_pawns);
+        b_sorted = SmallVec::<[_; 64]>::from_slice(black_pawns);
+        sort_squares(&mut w_sorted);
+        sort_squares(&mut b_sorted);
+        (&w_sorted[..], &b_sorted[..])
+    };
     let core = compute_pawn_core(game, phase, tracer, white_pawns, black_pawns);
     hand_pawn_inputs(
         tracer,
@@ -4169,7 +4157,7 @@ pub fn evaluate_pawn_structure_traced<T: EvaluationTracer>(
     PAWN_CACHE.with(|cache| {
         let cache_mut = unsafe { &mut *cache.get() };
         let bucket = &mut cache_mut[idx];
-        bucket.entries[1] = bucket.entries[0].clone();
+        bucket.entries.swap(0, 1);
         bucket.entries[0] = PawnCacheEntry {
             hash: pawn_hash,
             mg: core.mg,
