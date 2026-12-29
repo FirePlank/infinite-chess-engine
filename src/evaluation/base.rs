@@ -1724,8 +1724,11 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                         }
 
                         // Sort pawns for efficient structure evaluation (O(P log P))
-                        sort_squares(white_pawns);
-                        sort_squares(black_pawns);
+                        // The inputs alone need the order only when the pawn cache misses.
+                        if T::WANTS_SCORE {
+                            sort_squares(white_pawns);
+                            sort_squares(black_pawns);
+                        }
 
                         let total_pieces = white_non_pawn_non_royal + black_non_pawn_non_royal;
                         let multiplier_q = (190 - 18 * total_pieces).clamp(10, 100);
@@ -4143,6 +4146,16 @@ pub fn evaluate_pawn_structure_traced<T: EvaluationTracer>(
     }
 
     // Cache miss - compute pawn structure
+    let (mut w_sorted, mut b_sorted);
+    let (white_pawns, black_pawns) = if T::WANTS_SCORE {
+        (white_pawns, black_pawns)
+    } else {
+        w_sorted = SmallVec::<[_; 64]>::from_slice(white_pawns);
+        b_sorted = SmallVec::<[_; 64]>::from_slice(black_pawns);
+        sort_squares(&mut w_sorted);
+        sort_squares(&mut b_sorted);
+        (&w_sorted[..], &b_sorted[..])
+    };
     let core = compute_pawn_core(game, phase, tracer, white_pawns, black_pawns);
     hand_pawn_inputs(
         tracer,
@@ -4169,7 +4182,7 @@ pub fn evaluate_pawn_structure_traced<T: EvaluationTracer>(
     PAWN_CACHE.with(|cache| {
         let cache_mut = unsafe { &mut *cache.get() };
         let bucket = &mut cache_mut[idx];
-        bucket.entries[1] = bucket.entries[0].clone();
+        bucket.entries.swap(0, 1);
         bucket.entries[0] = PawnCacheEntry {
             hash: pawn_hash,
             mg: core.mg,
