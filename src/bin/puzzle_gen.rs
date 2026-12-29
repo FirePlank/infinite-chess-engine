@@ -94,6 +94,8 @@ const WON_CP: i32 = 500;
 /// +300 is a ~64% expected score on the fitted curve — clearly better, not won —
 /// so an alternative there still means the win was thrown away.
 const HELD_CP: i32 = 300;
+/// How far a stored puzzle may fall below `WON_CP` when it is checked again.
+const VERIFY_SLACK: i32 = 100;
 /// The same crossing read from the defending side: one move keeps the game
 /// playable, every other move loses it outright.
 const HOLD_FLOOR: i32 = -200;
@@ -103,7 +105,11 @@ const DEF_HOLD_CP: i32 = 400;
 const DEF_LOST_CP: i32 = 600;
 /// Source D: the mover must be underwater by at least this much for the "drew
 /// from a lost position" premise to mean anything.
-const DRAW_LOST_CP: i32 = 700;
+const DRAW_LOST_CP: i32 = 400;
+/// ... and the move that saves the game brings the mover's own score back to here.
+const DRAW_SAVED_CP: i32 = -100;
+/// A longer perpetual only repeats the same idea.
+const DRAW_MAX_PLIES: usize = 9;
 /// Win-chance gap (not an absolute score band) for a draw-save ply's best defence
 /// to count as the only one -- a real save often stays clearly bad for several
 /// moves before the repetition that closes it, so gating on "near 0" would reject it.
@@ -626,18 +632,14 @@ fn scan_game(
         ));
     }
 
-    // Source D: mover was dead lost in a game that drew. Sampled evenly rather
-    // than once, since only a fraction survive the only-move test and the eval
-    // trace can't tell in advance which lost stretch held.
+    // Source D: the side to move thought it was lost a move ago and its own next
+    // search found the save. Sampling the lost stretch itself never gave a puzzle.
     if drawn_game {
-        // `j` is stored as `ply`, not just used to index -- the iterator rewrite
-        // clippy suggests would need the same index kept alongside it anyway.
-        #[allow(clippy::needless_range_loop)]
         for j in sc.quiet_window..last {
             let sgn = if j % 2 == 1 { 1 } else { -1 };
-            if sgn * evals[j] <= -sc.draw_lost_cp {
+            if sgn * evals[j - 1] <= -sc.draw_lost_cp && sgn * evals[j + 1] >= DRAW_SAVED_CP {
                 scored.push((
-                    1_000 - (j as i32 / 4),
+                    20_000 - j as i32,
                     Cand {
                         ply: j,
                         source: Source::DrawSave,
@@ -1370,7 +1372,7 @@ fn cook_draw(st: &mut GameState, defender: PlayerColor, cfg: &Cfg) -> Option<Coo
     let mut drew = false;
 
     loop {
-        if std::time::Instant::now() >= deadline {
+        if line.len() > DRAW_MAX_PLIES || std::time::Instant::now() >= deadline {
             break;
         }
         let legal = legal_moves(st);
@@ -1401,8 +1403,6 @@ fn cook_draw(st: &mut GameState, defender: PlayerColor, cfg: &Cfg) -> Option<Coo
             final_score = best.score;
             line.push(best.mv);
             st.make_move(&best.mv);
-            // Checked only on the defender's own move -- an opponent move that
-            // happens to repeat wasn't the solver forcing anything.
             if !seen.insert(st.hash) {
                 drew = true;
                 break;
@@ -1413,10 +1413,16 @@ fn cook_draw(st: &mut GameState, defender: PlayerColor, cfg: &Cfg) -> Option<Coo
             let Some(best) = r.lines.first() else { break };
             line.push(best.mv);
             st.make_move(&best.mv);
-            seen.insert(st.hash);
+            // Back in an old position: the cycle is shown once, so the solver does
+            // not have to play it again.
+            if !seen.insert(st.hash) {
+                line.pop();
+                drew = true;
+                break;
+            }
         }
     }
-    if !drew || line.is_empty() || line_uses_huygen(&line) {
+    if !drew || line.is_empty() || line.len() > DRAW_MAX_PLIES || line_uses_huygen(&line) {
         return None;
     }
     debug_assert!(!line.len().is_multiple_of(2));
@@ -1573,7 +1579,8 @@ struct BoardFeats {
 
 /// Replays a solution to derive its search-free features. `None` means the line
 /// repeats a position, which makes it no solution at all.
-fn board_features(icn: &str, solution: &[String]) -> Option<BoardFeats> {
+/// `draw`: the solution saves a draw, so its last move repeats a position.
+fn board_features(icn: &str, solution: &[String], draw: bool) -> Option<BoardFeats> {
     let mut st = GameState::new();
     st.setup_position_from_icn(icn);
     forget_history(&mut st);
@@ -1675,7 +1682,7 @@ fn board_features(icn: &str, solution: &[String]) -> Option<BoardFeats> {
         }
         let capture_sq = captured.then_some(chosen.to);
         let (to, _) = apply_icn_move(&mut st, mv)?;
-        if !seen.insert(st.hash) {
+        if !seen.insert(st.hash) && !(draw && k + 1 == solution.len()) {
             return None;
         }
         if !solver {
@@ -1873,7 +1880,7 @@ fn explain(path: &Path, needle: &str) {
             prev_capture = cap_sq;
         }
 
-        if let Some(bf) = board_features(&p.position_icn, &sol) {
+        if let Some(bf) = board_features(&p.position_icn, &sol, p.is_draw()) {
             println!(
                 "  distinct pieces used {} | mean cand/ply {:.0} (forcing {:.0}) | visibility-weighted load {:.2}",
                 bf.distinct_pieces, bf.mean_cand, bf.mean_forcing_cand, bf.calc_load,
@@ -2378,6 +2385,12 @@ fn detect_themes(
 // output
 // ---------------------------------------------------------------------------
 
+impl PuzzleRecord {
+    fn is_draw(&self) -> bool {
+        self.outcome == "draw"
+    }
+}
+
 fn default_outcome() -> String {
     "win".to_string()
 }
@@ -2401,6 +2414,7 @@ struct PuzzleRecord {
     #[serde(default = "default_outcome")]
     outcome: String,
     solution_plies: usize,
+    #[serde(deserialize_with = "any_case_bool")]
     ends_in_mate: bool,
     final_eval: i32,
     difficulty_raw: f64,
@@ -2432,7 +2446,7 @@ struct PuzzleRecord {
     mate_in: i32,
     #[serde(default)]
     deep_eval: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "any_case_bool")]
     verified: bool,
     /// What the annotation-only scan thought, before any search. Handy for
     /// re-tuning stage 0 without re-running the engine.
@@ -2462,6 +2476,15 @@ struct PuzzleRecord {
     /// distinguishable after merges.
     #[serde(default)]
     generated_date: String,
+}
+
+/// Spreadsheets save true and false in capitals; an unreadable row would be lost on rewrite.
+fn any_case_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s: String = serde::Deserialize::deserialize(d)?;
+    s.trim()
+        .to_ascii_lowercase()
+        .parse()
+        .map_err(serde::de::Error::custom)
 }
 
 /// Rows stream to disk as they are found, so a stopped run keeps its work. The
@@ -2594,6 +2617,101 @@ struct DeepVerifyResult {
     mate_in: i32,
     deep_eval: i32,
     verified: bool,
+    #[serde(default)]
+    second: Option<i32>,
+    /// Plies of the stored line that hold up, when a later move is not the only one.
+    #[serde(default)]
+    keep: Option<usize>,
+    /// The puzzle solved anew: one move still stands out, but not the stored one.
+    #[serde(default)]
+    rebuilt: Option<Box<PuzzleRecord>>,
+}
+
+struct LineCheck {
+    score: i32,
+    second: Option<i32>,
+    /// The root's answer, when it has a single one.
+    best: Option<String>,
+    /// Plies of the line that hold up.
+    keep: usize,
+}
+
+/// Checks every solver move of a line at depth.
+fn check_line(
+    icn: &str,
+    sol: &[String],
+    draw: bool,
+    depth: usize,
+    cap_ms: u128,
+) -> Option<LineCheck> {
+    let mut st = GameState::new();
+    st.setup_position_from_icn(icn);
+    forget_history(&mut st);
+    let (mut root, mut keep) = (None, 0);
+    for (k, mv) in sol.iter().enumerate() {
+        if k.is_multiple_of(2) {
+            let (d, cap) = if k == 0 {
+                (depth, cap_ms)
+            } else {
+                (depth.saturating_sub(4).max(1), cap_ms / 3)
+            };
+            let r = mpv(&mut st, d, cap, 2);
+            let best = r.lines.first()?;
+            let second = r.lines.get(1).map(|l| l.score);
+            let only = if draw {
+                !search::is_win(best.score) && valid_defense(best.score, second)
+            } else {
+                // Scores drift between engine versions: a stored win may slip a little
+                // under the mark, but no second move may win.
+                let slack = if (WON_CP - VERIFY_SLACK..WON_CP).contains(&best.score) {
+                    WON_CP
+                } else {
+                    best.score
+                };
+                valid_attack(slack, second)
+            };
+            let best_mv = move_to_icn(&best.mv);
+            let same = best_mv == *mv;
+            if k == 0 {
+                root = Some((best.score, second, only.then_some(best_mv)));
+            }
+            if !only || !same {
+                break;
+            }
+            keep = k + 1;
+        }
+        apply_icn_move(&mut st, mv)?;
+    }
+    root.map(|(score, second, best)| LineCheck {
+        score,
+        second,
+        best,
+        keep,
+    })
+}
+
+/// Solves a stored puzzle's position again from the game it came from.
+fn solve_again(p: &PuzzleRecord, variant: Variant, cfg: &Cfg) -> Option<PuzzleRecord> {
+    let (start, blob) = split_record(&p.game_icn)?;
+    let moves: Vec<String> = blob.split('|').map(|m| m.trim().to_string()).collect();
+    let ply = moves.len().checked_sub(1)?;
+    let source = match p.source.as_str() {
+        "mate_shot" => Source::MateShot,
+        "missed_save" => Source::MissedSave,
+        "draw_save" => Source::DrawSave,
+        _ => Source::TurningPoint,
+    };
+    let cand = Candidate {
+        game: std::sync::Arc::new(GameData {
+            start_icn: start.to_string(),
+            moves,
+        }),
+        ply,
+        source,
+        ann_score: p.scan_eval,
+        hash: 0,
+    };
+    solve(&cand, variant, cfg)
 }
 
 /// Re-examines every stored puzzle at much greater depth: the true score, whether
@@ -2632,7 +2750,7 @@ fn deep_verify(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
     );
     pb.inc(ckpt.done.len() as u64);
     let results: Mutex<Vec<(usize, DeepVerifyResult)>> = Mutex::new(Vec::new());
-    let hard_deadline = Duration::from_millis(cfg.deep_cap_ms as u64 * 6);
+    let hard_deadline = Duration::from_millis(cfg.deep_cap_ms as u64 * 15);
 
     for (v, idx) in groups {
         let b = v.get_default_bounds();
@@ -2644,39 +2762,65 @@ fn deep_verify(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
                 pb.inc(1);
                 return;
             }
-            let icn = p.position_icn.clone();
-            let sol = p.solution_moves.clone();
-            let depth = cfg.deep_depth;
-            let cap = cfg.deep_cap_ms;
+            let owned = p.clone();
+            let cfg_owned = cfg.clone();
             let out = with_hard_timeout(hard_deadline, move || {
-                let mut st = GameState::new();
-                st.setup_position_from_icn(&icn);
-                forget_history(&mut st);
-                let r = mpv(&mut st, depth, cap, 2);
-                match r.lines.first() {
-                    None => DeepVerifyResult {
-                        mate_in: 0,
-                        deep_eval: 0,
-                        verified: false,
-                    },
-                    Some(best) => {
-                        let mate_in = if search::is_win(best.score) {
-                            (search::MATE_VALUE - best.score + 1) / 2
+                let p = owned;
+                let sol: Vec<String> = p
+                    .solution_moves
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                let (depth, cap) = (cfg_owned.deep_depth, cfg_owned.deep_cap_ms);
+                let mut out = DeepVerifyResult {
+                    mate_in: 0,
+                    deep_eval: 0,
+                    verified: false,
+                    second: None,
+                    keep: None,
+                    rebuilt: None,
+                };
+                let Some(LineCheck {
+                    score,
+                    second,
+                    best,
+                    keep,
+                }) = check_line(&p.position_icn, &sol, p.is_draw(), depth, cap)
+                else {
+                    return out;
+                };
+                out.deep_eval = score;
+                out.second = second;
+                if search::is_win(score) {
+                    out.mate_in = (search::MATE_VALUE - score + 1) / 2;
+                }
+                if keep > 0 {
+                    // A draw has to arrive at its repetition; a win may stop earlier.
+                    out.verified = keep == sol.len() || !p.is_draw();
+                    out.keep = (keep < sol.len()).then_some(keep);
+                } else if best.is_some() {
+                    let again = solve_again(&p, v, &cfg_owned).and_then(|q| {
+                        let s: Vec<String> = q
+                            .solution_moves
+                            .split_whitespace()
+                            .map(str::to_string)
+                            .collect();
+                        let c = check_line(&q.position_icn, &s, q.is_draw(), depth, cap)?;
+                        (c.keep == s.len()).then_some((q, c.score))
+                    });
+                    if let Some((mut q, score)) = again {
+                        q.generated_date = p.generated_date.clone();
+                        out.deep_eval = score;
+                        out.mate_in = if search::is_win(score) {
+                            (search::MATE_VALUE - score + 1) / 2
                         } else {
                             0
                         };
-                        let second = r.lines.get(1).map(|l| l.score);
-                        let first_ok = sol
-                            .split_whitespace()
-                            .next()
-                            .is_some_and(|m| m == move_to_icn(&best.mv));
-                        DeepVerifyResult {
-                            mate_in,
-                            deep_eval: best.score,
-                            verified: first_ok && valid_attack(best.score, second),
-                        }
+                        out.verified = true;
+                        out.rebuilt = Some(Box::new(q));
                     }
                 }
+                out
             })
             .unwrap_or_else(|| {
                 // Abandoned past the hard deadline. Not proof the puzzle is bad, but
@@ -2687,6 +2831,9 @@ fn deep_verify(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
                     mate_in: 0,
                     deep_eval: 0,
                     verified: false,
+                    second: None,
+                    keep: None,
+                    rebuilt: None,
                 }
             });
             ckpt.record(&p.position_icn, &out);
@@ -2697,7 +2844,22 @@ fn deep_verify(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
     pb.finish_and_clear();
 
     let (mut mates, mut failed) = (0usize, 0usize);
+    let (mut shorter, mut rebuilt) = (0usize, 0usize);
     for (i, r) in results.into_inner().unwrap() {
+        if let Some(q) = r.rebuilt {
+            puzzles[i] = *q;
+            rebuilt += 1;
+        } else if let Some(keep) = r.keep {
+            let p = &mut puzzles[i];
+            p.solution_moves = p
+                .solution_moves
+                .split_whitespace()
+                .take(keep)
+                .collect::<Vec<_>>()
+                .join(" ");
+            p.solution_plies = keep;
+            shorter += 1;
+        }
         puzzles[i].mate_in = r.mate_in;
         puzzles[i].deep_eval = r.deep_eval;
         puzzles[i].verified = r.verified;
@@ -2708,6 +2870,7 @@ fn deep_verify(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
             failed += 1;
         }
     }
+    println!("deep verify: {rebuilt} puzzles got a new solution, {shorter} a shorter line");
     // Left on disk deliberately, same as generation's `.progress` file: the CSV
     // write can still fail (a locked file has happened before), and only `--fresh`
     // should throw away work that might not have made it to disk yet.
@@ -2777,13 +2940,18 @@ fn recook_all(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
             }
             let icn = p.position_icn.clone();
             let looking_for_mate = p.mate_in > 0 || p.ends_in_mate;
+            let draw = p.is_draw();
             let cfg_owned = cfg.clone();
             let r = with_hard_timeout(hard_deadline, move || {
                 let mut st = GameState::new();
                 st.setup_position_from_icn(&icn);
                 forget_history(&mut st);
                 let winner = st.turn;
-                cook(&mut st, winner, looking_for_mate, &cfg_owned)
+                if draw {
+                    cook_draw(&mut st, winner, &cfg_owned)
+                } else {
+                    cook(&mut st, winner, looking_for_mate, &cfg_owned)
+                }
             })
             .unwrap_or_else(|| {
                 pb.suspend(|| {
@@ -2793,6 +2961,10 @@ fn recook_all(puzzles: &mut [PuzzleRecord], cfg: &Cfg) -> (usize, usize) {
                     )
                 });
                 None
+            })
+            // Another first move is another puzzle: `deep_verify` solves it anew.
+            .filter(|c| {
+                p.solution_moves.split_whitespace().next() == Some(&move_to_icn(&c.line[0]))
             })
             .map(|c| RecookResult {
                 solution_moves: c.line.iter().map(move_to_icn).collect::<Vec<_>>().join(" "),
@@ -2886,7 +3058,7 @@ fn refresh_features(puzzles: &mut [PuzzleRecord]) -> usize {
                 .collect();
             // A `None` here means the line repeats a position, so the defender just
             // claims the draw: whatever it is, it is not a winning solution.
-            let Some(bf) = board_features(&p.position_icn, &sol) else {
+            let Some(bf) = board_features(&p.position_icn, &sol, p.is_draw()) else {
                 p.verified = false;
                 continue;
             };
@@ -2995,7 +3167,7 @@ fn finalize_ratings(path: &Path, cfg: &Cfg) -> Vec<PuzzleRecord> {
     }
     if cfg.recook {
         let (longer, kept) = recook_all(&mut puzzles, cfg);
-        println!("recook: {longer} lines extended, {kept} kept as previously verified");
+        println!("recook: {longer} lines extended, {kept} kept as they were");
     }
     if cfg.deep_verify {
         let (mates, failed) = deep_verify(&mut puzzles, cfg);
@@ -3275,7 +3447,7 @@ fn solve(cand: &Candidate, variant: Variant, cfg: &Cfg) -> Option<PuzzleRecord> 
     // Derived through the same path `--refresh` uses, so a later retune reproduces
     // these numbers exactly instead of drifting from them.
     let sol: Vec<String> = cooked.line.iter().map(move_to_icn).collect();
-    let Some(bf) = board_features(&standalone, &sol) else {
+    let Some(bf) = board_features(&standalone, &sol, false) else {
         rej::hit(rej::TRIVIAL); // the line repeats; the defender just draws
         return None;
     };
@@ -3429,8 +3601,6 @@ fn solve_draw(cand: &Candidate, variant: Variant, cfg: &Cfg) -> Option<PuzzleRec
         rej::hit(rej::UNSOUND);
         return None;
     }
-    rej::hit(rej::OK);
-
     let key = cooked.line[0];
     let mut probe = cand.game.state_at(cand.ply);
     let dtf = depth_to_find(&mut probe, key, cfg);
@@ -3438,10 +3608,11 @@ fn solve_draw(cand: &Candidate, variant: Variant, cfg: &Cfg) -> Option<PuzzleRec
     let mut fs = cand.game.state_at(cand.ply);
     let standalone = position_to_icn(&fs, &cand.game.start_icn);
     let sol: Vec<String> = cooked.line.iter().map(move_to_icn).collect();
-    let Some(bf) = board_features(&standalone, &sol) else {
+    let Some(bf) = board_features(&standalone, &sol, true) else {
         rej::hit(rej::TRIVIAL);
         return None;
     };
+    rej::hit(rej::OK);
     let quiet_key = {
         let cap = is_capture(&fs, &key);
         let undo = fs.make_move(&key);
