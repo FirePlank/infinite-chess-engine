@@ -5,7 +5,7 @@ pub mod features;
 pub mod variant_features;
 
 pub use features::{
-    EvalNetInputs, FeatureCollector, NUM_FEATURES, PawnNetInputs, feature_vector, schema_hash,
+    EvalNetInputs, FeatureCollector, InputsOnly, NUM_FEATURES, PawnNetInputs, feature_vector, schema_hash,
     summarize_rays,
 };
 
@@ -54,6 +54,13 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
         residual_of(net, game, fc)
     };
     nn.blend(game, fc, &x, score + sign * r)
+}
+
+/// The board net's own side-to-move score from the inputs `fc` holds.
+#[inline]
+pub fn net_score(game: &crate::game::GameState, fc: &FeatureCollector) -> Option<i32> {
+    let x = net_inputs(game, fc, nnue::DENSE, true);
+    nnue::NNUE.as_ref()?.score(game, fc, &x)
 }
 
 /// A specialized evaluator's side-to-move `score` blended with the board net trained on its
