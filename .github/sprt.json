@@ -1,9 +1,9 @@
 {
-  "name": "724_net",
-  "old": "d816fbe1",
-  "games": 6000,
+  "name": "conf_910",
+  "old": "5431dbb7",
+  "games": 3000,
   "shards": 38,
-  "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
+  "variants": "Confined_Classical",
   "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
