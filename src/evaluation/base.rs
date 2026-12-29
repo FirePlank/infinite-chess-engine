@@ -719,8 +719,8 @@ fn pawn_threats(
 }
 
 // Main Evaluation
-/// HCE plus the Stage-A net residual, blended with the NNUE. Added after the complexity
-/// damping so the nets see that row, and before the mop-up/drawish/rule50 chain in `mod.rs`.
+/// The board net's score, before the mop-up/drawish/rule50 chain in `mod.rs`. The weighted
+/// terms serve only where it has none: a side without royals, or the nets switched off.
 pub fn evaluate(game: &GameState) -> i32 {
     let style = eval_style();
     if style != EvalStyle::NEUTRAL {
