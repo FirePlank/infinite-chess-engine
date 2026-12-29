@@ -146,6 +146,9 @@ pub trait EvaluationTracer {
     /// Set by the eval-net collector so the raw-inputs handoff below compiles
     /// to nothing for every other tracer.
     const WANTS_INPUTS: bool = false;
+    /// Cleared by a collector that needs only the board net's inputs: every weighted term
+    /// is then skipped and the score means nothing.
+    const WANTS_SCORE: bool = true;
     fn record(&mut self, term: &str, white: i32, black: i32);
     fn is_active(&self) -> bool;
     #[inline(always)]
@@ -736,6 +739,16 @@ pub fn evaluate(game: &GameState) -> i32 {
         ..Default::default()
     };
     fc.hits.clear();
+    if !game.white_royals.is_empty() && !game.black_royals.is_empty() {
+        let mut inputs = crate::eval_net::InputsOnly(fc);
+        evaluate_inner_traced(game, &mut inputs);
+        let score = crate::eval_net::net_score(game, &inputs.0);
+        HITS.set(inputs.0.hits);
+        if let Some(score) = score {
+            return score;
+        }
+        return evaluate_inner(game);
+    }
     let score = evaluate_inner_traced(game, &mut fc);
     let score = crate::eval_net::generic_score(game, &fc, score);
     HITS.set(fc.hits);
@@ -1048,8 +1061,11 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                 if pawns == 0 {
                                     continue;
                                 }
-                                let threats =
-                                    pawn_threats(&game.board, (cx, cy), tile, pawns, white);
+                                let threats = if !T::WANTS_SCORE {
+                                    0
+                                } else {
+                                    pawn_threats(&game.board, (cx, cy), tile, pawns, white)
+                                };
                                 let (up, own, theirs, list) = if white {
                                     w_pawn_threats += threats;
                                     (
@@ -1078,7 +1094,12 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     list.push((x, y));
                                     pawn_min_y = pawn_min_y.min(y);
                                     pawn_max_y = pawn_max_y.max(y);
-                                    for king in own.iter_mut() {
+                                    if !T::WANTS_SCORE
+                                        && let Some(king) = own.first_mut()
+                                    {
+                                        king.near += i32::from(king.is_near(x, y));
+                                    }
+                                    for king in own.iter_mut().filter(|_| T::WANTS_SCORE) {
                                         const DEFENCE: [i32; 8] = [0, 33, 16, 11, 8, 6, 5, 4];
                                         let d = (x - king.x).abs().max((y - king.y).abs());
                                         if d <= 7 {
@@ -1109,7 +1130,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                         }
                                     }
                                     // Pawn storm on every enemy royal.
-                                    for king in theirs {
+                                    for king in theirs.iter().filter(|_| T::WANTS_SCORE) {
                                         const BY_FILE: [i32; 4] = [110, 100, 80, 60];
                                         const BY_RANK: [i32; 7] = [0, 30, 20, 12, 6, 3, 1];
                                         let file = (x - king.x).abs();
@@ -1153,8 +1174,36 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     king_exposure.add(piece.color(), pt);
                                 }
 
+                                if !T::WANTS_SCORE {
+                                    // A neutral piece stands near both kings.
+                                    for (royals, other) in [
+                                        (&mut white_royal_tropisms, PlayerColor::Black),
+                                        (&mut black_royal_tropisms, PlayerColor::White),
+                                    ] {
+                                        if piece.color() != other
+                                            && let Some(k) = royals.first_mut()
+                                        {
+                                            k.near += i32::from(k.is_near(x, y));
+                                        }
+                                    }
+                                }
+                                if !T::WANTS_SCORE && !is_neutral && !crate::attacks::is_slider(pt)
+                                {
+                                    phase += get_piece_phase(pt);
+                                    piece_list.push((x, y, piece));
+                                    slider_cong.push((0, 0));
+                                    if !pt.is_royal() {
+                                        if is_white {
+                                            white_non_pawn_non_royal += 1;
+                                        } else {
+                                            black_non_pawn_non_royal += 1;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 // Attack and defender units for king tropism.
-                                if !is_neutral
+                                if T::WANTS_SCORE
+                                    && !is_neutral
                                     && matches!(
                                         pt,
                                         PieceType::Amazon
@@ -1169,7 +1218,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                         b_additional_attack_units += 100;
                                     }
                                 }
-                                {
+                                if T::WANTS_SCORE {
                                     // Tropism weights divided by Chebyshev distance 1..=7.
                                     // Indexing replaces a per-piece-per-royal idiv.
                                     const DEF_NEUTRAL: [i32; 8] = [0, 25, 12, 8, 6, 5, 4, 3];
@@ -1269,7 +1318,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                 // 4. Cloud Stats
                                 if !is_neutral {
                                     let cw = get_centrality_weight(pt);
-                                    if cw > 0 {
+                                    if cw > 0 && T::WANTS_SCORE {
                                         let dx = 2 * x - ref_x;
                                         let dy = 2 * y - ref_y;
                                         let skew2 = 2 * cloud_center_max_skew_dist() as i64;
@@ -1304,7 +1353,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     || pt == PieceType::Knightrider;
 
                                 // Count this slider if it sits within an enemy royal's attack zone.
-                                if is_slider {
+                                if is_slider && T::WANTS_SCORE {
                                     if is_white {
                                         for bk in &black_royal_tropisms {
                                             if (x - bk.x).abs() <= ATTACK_ZONE_RADIUS
@@ -1357,9 +1406,13 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     if crate::attacks::is_ortho_slider(pt) {
                                         if let Some(l) = idx_sp.rows.get(&y) {
                                             let (f, b) = l.neighbors(x);
-                                            cong.0 += ends_congestion(f, b, x, own);
-                                            bonus += slider_threat_bonus(f, own, piece_val)
-                                                + slider_threat_bonus(b, own, piece_val);
+                                            if T::WANTS_SCORE {
+                                                cong.0 += ends_congestion(f, b, x, own);
+                                            }
+                                            if T::WANTS_SCORE {
+                                                bonus += slider_threat_bonus(f, own, piece_val)
+                                                    + slider_threat_bonus(b, own, piece_val);
+                                            }
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1368,9 +1421,13 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                         }
                                         if let Some(l) = idx_sp.cols.get(&x) {
                                             let (f, b) = l.neighbors(y);
-                                            cong.0 += ends_congestion(f, b, y, own);
-                                            bonus += slider_threat_bonus(f, own, piece_val)
-                                                + slider_threat_bonus(b, own, piece_val);
+                                            if T::WANTS_SCORE {
+                                                cong.0 += ends_congestion(f, b, y, own);
+                                            }
+                                            if T::WANTS_SCORE {
+                                                bonus += slider_threat_bonus(f, own, piece_val)
+                                                    + slider_threat_bonus(b, own, piece_val);
+                                            }
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, y, f);
                                                 slider_rays.add(own, y, b);
@@ -1381,9 +1438,13 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                     if crate::attacks::is_diag_slider(pt) {
                                         if let Some(l) = idx_sp.diag1.get(&(x - y)) {
                                             let (f, b) = l.neighbors(x);
-                                            cong.1 += ends_congestion(f, b, x, own);
-                                            bonus += slider_threat_bonus(f, own, piece_val)
-                                                + slider_threat_bonus(b, own, piece_val);
+                                            if T::WANTS_SCORE {
+                                                cong.1 += ends_congestion(f, b, x, own);
+                                            }
+                                            if T::WANTS_SCORE {
+                                                bonus += slider_threat_bonus(f, own, piece_val)
+                                                    + slider_threat_bonus(b, own, piece_val);
+                                            }
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1394,9 +1455,13 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                         }
                                         if let Some(l) = idx_sp.diag2.get(&(x + y)) {
                                             let (f, b) = l.neighbors(x);
-                                            cong.1 += ends_congestion(f, b, x, own);
-                                            bonus += slider_threat_bonus(f, own, piece_val)
-                                                + slider_threat_bonus(b, own, piece_val);
+                                            if T::WANTS_SCORE {
+                                                cong.1 += ends_congestion(f, b, x, own);
+                                            }
+                                            if T::WANTS_SCORE {
+                                                bonus += slider_threat_bonus(f, own, piece_val)
+                                                    + slider_threat_bonus(b, own, piece_val);
+                                            }
                                             if T::WANTS_INPUTS {
                                                 slider_rays.add(own, x, f);
                                                 slider_rays.add(own, x, b);
@@ -1437,7 +1502,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                                 }
 
                                 // 7. Threat points for urgency
-                                if !is_neutral && !pt.is_royal() {
+                                if T::WANTS_SCORE && !is_neutral && !pt.is_royal() {
                                     const QUEEN_THREAT: i32 = 40;
                                     const ROOK_THREAT: i32 = 15;
                                     const BISHOP_THREAT: i32 = 10;
@@ -1581,7 +1646,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                         let spread = spread_gate(pawn_min_y, pawn_max_y);
 
                         // Accumulate piece-to-king tropism using the finalized addends.
-                        for &(px, py, ppiece) in piece_list.iter() {
+                        for &(px, py, ppiece) in piece_list.iter().filter(|_| T::WANTS_SCORE) {
                             let ppt = ppiece.piece_type();
                             let piece_val = if !ppt.is_royal() && ppt != PieceType::Pawn {
                                 get_piece_value_base(ppt)
@@ -1725,29 +1790,33 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                         })(
                         );
 
-                        let (pieces, bishop_pair) = evaluate_pieces_processed(
-                            game,
-                            white_royals,
-                            black_royals,
-                            final_phase,
-                            tracer,
-                            piece_list,
-                            PieceMetrics {
-                                white_bishops,
-                                black_bishops,
-                                white_bishop_colors,
-                                black_bishop_colors,
-                                cloud_center,
-                                cloud_avg_spread,
-                                slider_geometry_ctx,
-                                leaper_geometry_ctx,
-                            },
-                            w_attack_ready,
-                            b_attack_ready,
-                            white_pawns,
-                            black_pawns,
-                            &slider_cong,
-                        );
+                        let (pieces, bishop_pair) = if !T::WANTS_SCORE {
+                            (0, 0)
+                        } else {
+                            evaluate_pieces_processed(
+                                game,
+                                white_royals,
+                                black_royals,
+                                final_phase,
+                                tracer,
+                                piece_list,
+                                PieceMetrics {
+                                    white_bishops,
+                                    black_bishops,
+                                    white_bishop_colors,
+                                    black_bishop_colors,
+                                    cloud_center,
+                                    cloud_avg_spread,
+                                    slider_geometry_ctx,
+                                    leaper_geometry_ctx,
+                                },
+                                w_attack_ready,
+                                b_attack_ready,
+                                white_pawns,
+                                black_pawns,
+                                &slider_cong,
+                            )
+                        };
                         score += pieces;
                         tiers.intermediate += pieces - bishop_pair;
                         tiers.advanced += bishop_pair;
@@ -1791,7 +1860,7 @@ fn evaluate_inner_split<T: EvaluationTracer>(game: &GameState, tracer: &mut T) -
                         score += pawn_structure;
                         tiers.advanced += pawn_structure;
 
-                        if phase < MAX_KING_PHASE {
+                        if T::WANTS_SCORE && phase < MAX_KING_PHASE {
                             let king_positioning = evaluate_king_positioning_traced(
                                 game,
                                 MAX_KING_PHASE - phase,
@@ -2528,6 +2597,15 @@ pub struct RoyalTropismMetrics {
     y: i64,
 }
 
+impl RoyalTropismMetrics {
+    /// Another square within two steps of this royal.
+    #[inline(always)]
+    fn is_near(&self, x: i64, y: i64) -> bool {
+        let d = x.abs_diff(self.x).max(y.abs_diff(self.y));
+        d.wrapping_sub(1) < 2
+    }
+}
+
 /// Calculates the right distance to attack the other side and defend your own king.
 #[inline(always)]
 fn compute_tropism_addend(slider_count: i32) -> i32 {
@@ -2661,6 +2739,24 @@ pub fn evaluate_king_safety_traced<T: EvaluationTracer>(
     b_ring_covered: bool,
     pieces: &[(i64, i64, Piece)],
 ) -> (i32, i32) {
+    if !T::WANTS_SCORE {
+        // The nets read who can check each first royal, nothing else from here.
+        for (royals, merged, color) in [
+            (white_royals, w_king_rays, PlayerColor::White),
+            (black_royals, b_king_rays, PlayerColor::Black),
+        ] {
+            let Some(k) = royals.first() else { continue };
+            let own;
+            let rays = if royals.len() > 1 {
+                own = king_rays_from_indices(&game.spatial_indices, k.x, k.y, color).0;
+                &own
+            } else {
+                merged
+            };
+            safe_check_units(game, k, color, rays, pieces, tracer.checkers(color));
+        }
+        return (0, 0);
+    }
     let mut w_safety: i32 = 0;
     let mut b_safety: i32 = 0;
     let mut w_attack: i32 = 0;
@@ -4536,6 +4632,9 @@ fn score_passed_pawns<T: EvaluationTracer>(
     b_passed: &[(i64, i64)],
     tracer: &mut T,
 ) -> i32 {
+    if !T::WANTS_SCORE {
+        return 0;
+    }
     let taper =
         |mg: i32, eg: i32| -> i32 { ((mg * phase) + (eg * (MAX_PHASE - phase))) / MAX_PHASE };
     let mut w_passed_score = 0;
@@ -5116,7 +5215,14 @@ mod tests {
         let mut game = GameState::new();
         game.setup_position_from_icn(icn);
         let k = game.white_royals[0];
-        king_rays_with_tactics(&game.spatial_indices, k.x, k.y, PlayerColor::White, |_, _| {}).2
+        king_rays_with_tactics(
+            &game.spatial_indices,
+            k.x,
+            k.y,
+            PlayerColor::White,
+            |_, _| {},
+        )
+        .2
     }
 
     #[test]

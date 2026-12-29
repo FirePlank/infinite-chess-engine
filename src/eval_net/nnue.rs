@@ -566,6 +566,13 @@ impl Nnue {
         Some(super::inference::forward(&self.head, &x[..HEAD_IN]))
     }
 
+    /// This net's score alone; a lead counts for more on a full board than on an empty one.
+    #[inline]
+    pub fn score(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16]) -> Option<i32> {
+        let v = self.evaluate_dense(game, Some(fc), dense)?;
+        Some(v * (752 + 3 * men(game)) / 800)
+    }
+
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
     #[inline]
     pub fn blend(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16], hce: i32) -> i32 {
