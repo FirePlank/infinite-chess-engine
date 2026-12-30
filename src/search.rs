@@ -4,6 +4,7 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
+    t_h_less, t_h_more, t_l_ttpv, t_l_value, t_s_cut, t_s_dn, t_s_noimp, t_s_up,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -4598,6 +4599,14 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
             depth = depth.saturating_sub(1);
         }
+        if prior_reduction >= 1 && excluded_move.is_none() && !is_pv {
+            let over = static_eval - beta;
+            if t_h_less() != 0 && over > 350 && depth >= 2 {
+                depth -= 1;
+            } else if t_h_more() != 0 && over < -120 {
+                depth += 1;
+            }
+        }
         // A reduced move that gains more than its siblings did gets a ply back.
         let gain = -(static_eval + prev_eval);
         if prior_reduction >= 1
@@ -5082,11 +5091,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             && !is_loss(best_score)
         {
             // Late move pruning: skip quiet moves after seeing enough
-            let improving_div = if improving { 1 } else { 2 };
+            let improving_pct = if improving { 100 } else { t_s_noimp() as usize };
             // Bounded boards branch ~29 wide vs ~101 open-plane, so a count tuned for
             // the latter lets too many quiets through. Excludes Obstocean: its main
             // tactic IS a quiet pawn-takes-obstacle, so pruning sooner discards it.
-            let mut lmp_count = (lmp_base() + depth * depth * lmp_depth_mult()) / improving_div;
+            let mut lmp_count = (lmp_base() + depth * depth * lmp_depth_mult()) * improving_pct / 100;
             if world_size <= LMP_BOUNDED_WORLD
                 && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
             {
@@ -5098,6 +5107,12 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             }
             // More of them where the static evaluation may be well short of the truth.
             lmp_count = by_room(lmp_count as i32, room_above).max(1) as usize;
+
+            let gap = static_eval - alpha;
+            let scale = 100
+                + if in_check { 0 } else if gap >= 0 { t_s_up() } else if gap < -75 { -t_s_dn() } else { 0 }
+                + cut_node as i32 * t_s_cut();
+            lmp_count = (lmp_count as i32 * scale / 100).max(1) as usize;
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
             if legal_moves >= lmp_count {
@@ -5502,6 +5517,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // smoothing and noise terms static_eval also carries.
                 let correction = (corrected_eval - raw_eval) * CORRHIST_GRAIN;
                 reduction -= (correction.abs() / 13).min(2048);
+
+                if tt_pv && !is_pv {
+                    reduction += t_l_ttpv();
+                }
+                reduction += (game.get_piece_value(m.piece.piece_type(), m.piece.color()).min(2000) - 500) * t_l_value() / 500;
 
                 // Shuffle penalty
                 if searcher.is_shuffling(game, &m, ply, is_capture) {
