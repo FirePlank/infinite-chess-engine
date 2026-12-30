@@ -171,14 +171,14 @@ search_params! {
     rfp_max_depth: usize = 14 => (1, 20, 1.0, 0.002, "Reverse futility maximum depth");
     rfp_mult_tt: i32 = 114 => (1, 256, 4.0, 0.002, "Reverse futility TT multiplier");
     rfp_mult_no_tt: i32 = 60 => (1, 256, 4.0, 0.002, "Reverse futility non-TT multiplier");
-    rfp_improving_mult: i32 = 1480 => (256, 4096, 64.0, 0.002, "Reverse futility improving multiplier");
+    rfp_improving_mult: i32 = 1380 => (256, 4096, 64.0, 0.002, "Reverse futility improving multiplier");
     rfp_worsening_mult: i32 = 320 => (0, 2048, 32.0, 0.002, "Reverse futility worsening multiplier");
     probcut_margin: i32 = 185 => (0, 512, 8.0, 0.002, "ProbCut margin");
     probcut_improving: i32 = 63 => (0, 256, 4.0, 0.002, "ProbCut improving adjustment");
     probcut_min_depth: usize = 5 => (1, 12, 1.0, 0.002, "ProbCut minimum depth");
     probcut_depth_sub: usize = 4 => (1, 8, 1.0, 0.002, "ProbCut depth subtraction");
     probcut_divisor: i32 = 315 => (32, 1024, 16.0, 0.002, "ProbCut static-eval divisor");
-    low_depth_probcut_margin: i32 = 760 => (128, 2048, 32.0, 0.002, "Low-depth ProbCut margin");
+    low_depth_probcut_margin: i32 = 710 => (128, 2048, 32.0, 0.002, "Low-depth ProbCut margin");
     iir_min_depth: usize = 3 => (1, 12, 1.0, 0.002, "Internal iterative reduction minimum depth");
     see_capture_linear: i32 = 205 => (0, 512, 8.0, 0.002, "SEE capture pruning linear term");
     see_capture_hist_div: i32 = 29 => (1, 128, 2.0, 0.002, "SEE capture history divisor");
@@ -195,7 +195,7 @@ search_params! {
     history_max_gravity: i32 = 16384 => (1024, 32768, 256.0, 0.002, "History gravity clamp");
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
-    delta_margin: i32 = 306 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
+    delta_margin: i32 = 340 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
 }
 
 // Fixed ordering offsets, never tuned.
