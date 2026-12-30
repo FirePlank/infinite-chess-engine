@@ -100,23 +100,11 @@ macro_rules! search_params {
 
             $(#[$meta])*
             #[cfg(not(any(feature = "param_tuning", feature = "search_tuning")))]
-            #[inline(always)]
-            pub fn $name() -> $ty {
-                cells::$name.load(std::sync::atomic::Ordering::Relaxed) as $ty
+            #[inline]
+            pub const fn $name() -> $ty {
+                $default
             }
         )*
-
-        #[allow(non_upper_case_globals)]
-        mod cells {
-            $(pub static $name: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new($default as i32);)*
-        }
-
-        fn cell(name: &str) -> &'static std::sync::atomic::AtomicI32 {
-            match name {
-                $(stringify!($name) => &cells::$name,)*
-                _ => panic!("no setting {name}"),
-            }
-        }
 
         pub const TUNABLE_PARAM_SPECS: &[SearchParamSpec] = &[
             $(
@@ -208,19 +196,6 @@ search_params! {
     pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
     delta_margin: i32 = 340 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
-    t_s_up: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_s_dn: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_s_cut: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_s_noimp: i32 = 50 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_o_king: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_o_near: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_o_free: i32 = 23 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_o_leave: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_o_check: i32 = 24000 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_h_less: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_h_more: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_value: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
-    t_l_ttpv: i32 = 0 => (-100000, 100000, 1.0, 0.002, "tuned");
 }
 
 // Fixed ordering offsets, never tuned.
@@ -258,41 +233,6 @@ fn rewrite_row(line: &str, new_default: &impl Fn(&str) -> Option<i64>) -> Option
     let end = rest.find(" =>").or_else(|| rest.find(';'))?;
     rest[..end].trim().replace('_', "").parse::<i64>().ok()?;
     Some(format!("{head} = {value}{}", &rest[end..]))
-}
-
-/// (name, value when up, value when down); setting i goes up for the side whose bit i is set.
-const FACTORS: &[(&str, i32, i32)] = &[
-    ("t_s_up", 60, 0),
-    ("t_s_dn", 45, 0),
-    ("t_s_cut", 40, 0),
-    ("t_s_noimp", 70, 50),
-    ("t_o_king", 15000, 0),
-    ("t_o_near", 8000, 0),
-    ("t_o_free", 45, 23),
-    ("t_o_leave", 40000, 0),
-    ("t_o_check", 70000, 24000),
-    ("t_h_less", 1, 0),
-    ("t_h_more", 1, 0),
-    ("t_l_value", 250, 0),
-    ("t_l_ttpv", 800, 0),
-];
-
-pub fn factor_bit(seed: u64, i: usize) -> bool {
-    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-    (z ^ (z >> 31)) & 1 == 1
-}
-
-/// TUNE=<seed>:<+|-> sets every factor to one of its two values; the other side gets the opposite ones.
-pub fn init_from_env() {
-    let Ok(v) = std::env::var("TUNE") else { return };
-    let (seed, side) = v.split_once(':').expect("TUNE=<seed>:<+|->");
-    let seed: u64 = seed.parse().expect("seed");
-    for (i, &(name, up, down)) in FACTORS.iter().enumerate() {
-        let v = if factor_bit(seed, i) == (side == "+") { up } else { down };
-        cell(name).store(v, std::sync::atomic::Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]

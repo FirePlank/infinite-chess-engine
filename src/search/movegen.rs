@@ -763,7 +763,7 @@ impl StagedMoveGen {
 
         let gives_check = Self::move_gives_check_fast(game, m);
         if gives_check && super::see_ge(game, m, -75) {
-            score += crate::search::params::t_o_check();
+            score += 24000;
         }
 
         score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
@@ -778,29 +778,8 @@ impl StagedMoveGen {
             && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
         {
             score += (mover_val * 45).min(60000);
-            if crate::search::params::t_o_leave() != 0
-                && !crate::moves::is_square_attacked(&game.board, &m.from, m.piece.color(), &game.spatial_indices)
-            {
-                score += crate::search::params::t_o_leave();
-            }
         }
 
-        if self.depth >= 2 {
-            // Doublings of a distance in quarters, close enough.
-            let l = |a: &crate::board::Coordinate, b: &crate::board::Coordinate| {
-                let v = (a.x - b.x).abs().max((a.y - b.y).abs()).clamp(1, 100) as u64;
-                let z = 63 - v.leading_zeros() as i32;
-                z * 4 + ((v << 2 >> z) as i32 - 4)
-            };
-            if crate::search::params::t_o_king() != 0 && !m.piece.piece_type().is_royal()
-                && let Some(k) = game.enemy_king_pos()
-            {
-                score += (l(&m.from, k) - l(&m.to, k)) * crate::search::params::t_o_king() / 4;
-            }
-            if self.ply > 0 && let Some(p) = &searcher.move_history[self.ply - 1] {
-                score -= l(&m.to, &p.to) * crate::search::params::t_o_near() / 4;
-            }
-        }
         // A quiet attacking an enemy piece is about twice as likely to be played, and
         // unlike dest-hashed history this signal does not alias at deep nodes. Gated to
         // depth >= 2, since the nodes at depth 1 are the bulk of the tree.
@@ -860,11 +839,11 @@ impl StagedMoveGen {
                 let weight = if let Some(sq) = best_sq
                     && !self.square_attacked_memo(game, &sq, &self.memo_victim, m.piece.color())
                 {
-                    crate::search::params::t_o_free()
+                    23
                 } else {
                     18
                 };
-                score += (best_vv * weight).min(36000 * weight.max(23) / 23);
+                score += (best_vv * weight).min(36000);
             }
         }
 
