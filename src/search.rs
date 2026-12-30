@@ -1899,7 +1899,7 @@ impl Searcher {
         };
 
         // Having the move is worth a little more than the net says.
-        let corrected = raw_eval + total_correction + 3 + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction + 1 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -2384,7 +2384,7 @@ fn search_with_searcher(
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
             let lead = searcher.prev_score.clamp(-2000, 2000);
-            let lean = 26 * lead / (lead.abs() + 200);
+            let lean = 22 * lead / (lead.abs() + 200);
             searcher.optimism = if game.turn == PlayerColor::White {
                 [-lean, lean]
             } else {
