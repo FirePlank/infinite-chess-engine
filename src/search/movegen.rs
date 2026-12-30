@@ -150,6 +150,14 @@ fn partial_insertion_sort(moves: &mut [ScoredMove], limit: i32) {
     }
 }
 
+/// How often the distance between two squares doubles from 1, in quarters.
+#[inline]
+fn quarter_doublings(a: &crate::board::Coordinate, b: &crate::board::Coordinate) -> i32 {
+    let d = (a.x - b.x).abs().max((a.y - b.y).abs()).clamp(1, 100) as i32;
+    let whole = d.ilog2() as i32;
+    whole * 4 + ((d << 2 >> whole) - 4)
+}
+
 impl StagedMoveGen {
     /// Create MovePicker for main search or quiescence search.
     /// Primary constructor.
@@ -778,6 +786,14 @@ impl StagedMoveGen {
             && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
         {
             score += (mover_val * 45).min(60000);
+        }
+
+        // Pieces heading for the enemy king, by how many times nearer they get.
+        if self.depth >= 2
+            && !m.piece.piece_type().is_royal()
+            && let Some(king) = game.enemy_king_pos()
+        {
+            score += (quarter_doublings(&m.from, king) - quarter_doublings(&m.to, king)) * 3750;
         }
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and

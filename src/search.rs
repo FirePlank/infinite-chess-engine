@@ -5082,11 +5082,13 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             && !is_loss(best_score)
         {
             // Late move pruning: skip quiet moves after seeing enough
-            let improving_div = if improving { 1 } else { 2 };
             // Bounded boards branch ~29 wide vs ~101 open-plane, so a count tuned for
             // the latter lets too many quiets through. Excludes Obstocean: its main
             // tactic IS a quiet pawn-takes-obstacle, so pruning sooner discards it.
-            let mut lmp_count = (lmp_base() + depth * depth * lmp_depth_mult()) / improving_div;
+            let mut lmp_count = lmp_base() + depth * depth * lmp_depth_mult();
+            if !improving {
+                lmp_count = lmp_count * 21 / 50;
+            }
             if world_size <= LMP_BOUNDED_WORLD
                 && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
             {
@@ -5097,7 +5099,15 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 lmp_count = lmp_count * 3 / 2;
             }
             // More of them where the static evaluation may be well short of the truth.
-            lmp_count = by_room(lmp_count as i32, room_above).max(1) as usize;
+            let mut quiets = by_room(lmp_count as i32, room_above);
+            // A quiet hardly ever makes up for a static evaluation well short of alpha.
+            if !in_check && static_eval < alpha - 75 {
+                quiets = quiets * 11 / 20;
+            }
+            if cut_node {
+                quiets = quiets * 17 / 20;
+            }
+            lmp_count = quiets.max(1) as usize;
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
             if legal_moves >= lmp_count {
