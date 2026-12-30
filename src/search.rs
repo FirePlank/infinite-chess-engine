@@ -5104,6 +5104,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             if !in_check && static_eval < alpha - 75 {
                 quiets = quiets * 11 / 20;
             }
+            if cut_node {
+                quiets = quiets * 17 / 20;
+            }
             lmp_count = quiets.max(1) as usize;
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
