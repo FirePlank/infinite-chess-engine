@@ -1,4 +1,5 @@
 use crate::board::{PieceType, PlayerColor};
+use crate::eval_net::doubt;
 use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
@@ -676,6 +677,15 @@ pub fn store_tt_with_shared(searcher: &mut Searcher, ctx: &StoreContext) {
     });
 }
 
+/// Slots of `Searcher::doubts`.
+const DOUBTS: usize = 1 << 17;
+
+/// `x` following the room left to the static evaluation (in 1/1024), 3/5 of the way.
+#[inline(always)]
+fn by_room(x: i32, room: i32) -> i32 {
+    x * (1024 + (room - 1024) * 3 / 5) / 1024
+}
+
 /// Timer abstraction to handle platform differences
 #[derive(Clone)]
 pub struct Timer {
@@ -1093,6 +1103,10 @@ pub struct Searcher {
     // Static eval stack for "improving" heuristic
     // Stores eval at each ply to detect if position is improving
     pub eval_stack: Vec<i32>,
+    /// Last known doubt about positions' static evaluations: a byte of key, then the levels.
+    doubts: Box<[u16]>,
+    /// Best gain in static evaluation a reduced move of the node at each ply has shown.
+    gain_record: Vec<i32>,
 
     // Best move from previous iteration
     pub best_move_root: Option<Move>,
@@ -1287,6 +1301,8 @@ impl Searcher {
             tt_pv_stack: vec![false; MAX_PLY],
             prev_move_stack: vec![(0, 0); MAX_PLY],
             eval_stack: vec![0; MAX_PLY],
+            doubts: vec![0x0077; DOUBTS].into_boxed_slice(),
+            gain_record: vec![0; MAX_PLY],
             best_move_root: None,
             prev_score: 0,
             optimism: [0; 2],
@@ -1854,6 +1870,27 @@ impl Searcher {
         (h & CORRHIST_MASK) as usize
     }
 
+    /// The static evaluation, remembering for its position how far to trust it.
+    #[inline]
+    fn evaluate_noting(&mut self, game: &GameState) -> i32 {
+        doubt::reset();
+        let v = evaluate(game);
+        let slot = (game.hash >> 20) as usize & (DOUBTS - 1);
+        self.doubts[slot] = (game.hash >> 48) as u16 & 0xFF00 | u16::from(doubt::last());
+        v
+    }
+
+    /// Room below and above the static evaluation in 1/1024 of the usual, if still known.
+    #[inline]
+    fn room(&self, hash: u64) -> (i32, i32) {
+        let d = self.doubts[(hash >> 20) as usize & (DOUBTS - 1)];
+        if d & 0xFF00 == (hash >> 48) as u16 & 0xFF00 {
+            doubt::scale(d as u8)
+        } else {
+            (1024, 1024)
+        }
+    }
+
     #[inline]
     pub fn adjusted_eval(&self, game: &GameState, raw_eval: i32, prev_move_idx: usize) -> i32 {
         // PlayerColor is Neutral=0/White=1/Black=2. Map White->0, Black->1 so the
@@ -1897,6 +1934,10 @@ impl Searcher {
                 + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
+
+        // The less certain the net, the more its past mistakes say.
+        let (below, above) = self.room(game.hash);
+        let total_correction = by_room(total_correction, (below + above) / 2);
 
         // Having the move is worth a little more than the net says.
         let corrected = raw_eval + total_correction + 1 + self.optimism[color_idx & 1];
@@ -4459,7 +4500,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         // Use stored TT evaluation if available, otherwise compute it
         let mut raw = tt_data_static_eval;
         if raw == INFINITY + 1 {
-            raw = evaluate(game);
+            raw = searcher.evaluate_noting(game);
 
             // Store the computed evaluation in TT immediately
             store_tt_with_shared(
@@ -4488,6 +4529,14 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         static_eval += get_noise(searcher.seed, hash, searcher.noise_amp);
     }
     searcher.eval_stack[ply] = static_eval;
+    let room_above = if in_check {
+        1024
+    } else {
+        searcher.room(hash).1
+    };
+    if ctx.excluded_move.is_none() {
+        searcher.gain_record[ply] = 0;
+    }
 
     // The opponent's quiet move earns history by how much it improved their eval
     // (Stockfish's static-eval-difference bonus). Kept zero-mean and small: the tuned
@@ -4548,6 +4597,16 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         let prev_eval = searcher.eval_stack[ply - 1];
         if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
             depth = depth.saturating_sub(1);
+        }
+        // A reduced move that gains more than its siblings did gets a ply back.
+        let gain = -(static_eval + prev_eval);
+        if prior_reduction >= 1
+            && excluded_move.is_none()
+            && !searcher.in_check_history[ply - 1]
+            && gain > searcher.gain_record[ply - 1]
+        {
+            depth += (searcher.gain_record[ply - 1] > 0) as usize;
+            searcher.gain_record[ply - 1] = gain;
         }
     }
 
@@ -4778,6 +4837,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     } else {
                         return null_score;
                     }
+                } else if depth >= 4 && null_score > beta - 40 {
+                    // Passing nearly held: a move will most likely do, so look less deep.
+                    depth -= 1;
                 }
             }
         }
@@ -5034,6 +5096,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
                 lmp_count = lmp_count * 3 / 2;
             }
+            // More of them where the static evaluation may be well short of the truth.
+            lmp_count = by_room(lmp_count as i32, room_above).max(1) as usize;
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
             if legal_moves >= lmp_count {
@@ -6052,7 +6116,7 @@ fn quiescence(
             unadjusted_static_eval = tt_data_static_eval;
             if unadjusted_static_eval == INFINITY + 1 {
                 {
-                    unadjusted_static_eval = evaluate(game);
+                    unadjusted_static_eval = searcher.evaluate_noting(game);
                 }
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
@@ -6073,7 +6137,7 @@ fn quiescence(
             }
         } else {
             {
-                unadjusted_static_eval = evaluate(game);
+                unadjusted_static_eval = searcher.evaluate_noting(game);
             }
             best_value = searcher.adjusted_eval(game, unadjusted_static_eval, prev_move_idx);
         }
