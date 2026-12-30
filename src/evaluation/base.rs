@@ -369,7 +369,7 @@ pub(crate) type KingRay = (i64, i32, PlayerColor, PieceType);
 pub(crate) type KingRays = [KingRay; 8];
 
 /// A ray with no piece on it. No real distance reaches its `i64::MAX` (see [`ray_dist`]).
-pub(super) const EMPTY_RAY: KingRay = (i64::MAX, 0, PlayerColor::Neutral, PieceType::Void);
+const EMPTY_RAY: KingRay = (i64::MAX, 0, PlayerColor::Neutral, PieceType::Void);
 
 /// Distance along a king ray, however far: one too large for an i64 stops just short of
 /// [`EMPTY_RAY`]'s, so the piece still counts as on the ray.
@@ -716,8 +716,8 @@ fn pawn_threats(
 }
 
 // Main Evaluation
-/// The board net's score, before the mop-up/drawish/rule50 chain in `mod.rs`. The weighted
-/// terms serve only where it has none: a side without royals, or the nets switched off.
+/// HCE plus the Stage-A net residual, blended with the NNUE. Added after the complexity
+/// damping so the nets see that row, and before the mop-up/drawish/rule50 chain in `mod.rs`.
 pub fn evaluate(game: &GameState) -> i32 {
     let style = eval_style();
     if style != EvalStyle::NEUTRAL {
@@ -736,16 +736,8 @@ pub fn evaluate(game: &GameState) -> i32 {
         ..Default::default()
     };
     fc.hits.clear();
-    let net = if game.white_royals.is_empty() || game.black_royals.is_empty() {
-        None
-    } else {
-        super::net_pass::gather(game, &mut fc);
-        crate::eval_net::net_score(game, &fc)
-    };
-    let score = net.unwrap_or_else(|| {
-        let score = evaluate_inner_traced(game, &mut fc);
-        crate::eval_net::generic_score(game, &fc, score)
-    });
+    let score = evaluate_inner_traced(game, &mut fc);
+    let score = crate::eval_net::generic_score(game, &fc, score);
     HITS.set(fc.hits);
     score
 }
@@ -3347,7 +3339,7 @@ pub struct Checkers {
 /// A check square is where an enemy piece's line crosses a king ray, so the cost scales
 /// with enemy pieces rather than with the squares of an unbounded ray. `checkers` also
 /// gets every piece with a check.
-pub(super) fn safe_check_units(
+fn safe_check_units(
     game: &GameState,
     king: &Coordinate,
     us: PlayerColor,
@@ -3917,26 +3909,7 @@ pub(crate) fn evaluate_king_shelter(
 
 pub fn evaluate_pawn_structure(game: &GameState) -> i32 {
     let phase = effective_phase(game.total_phase, game.initial_phase);
-    pawn_structure_of(game, phase, &mut NoTrace)
-}
-
-/// Hands `tracer` the nets' pawn inputs, from the pawn cache whenever it has them.
-pub(super) fn pawn_net_inputs<T: EvaluationTracer>(game: &GameState, phase: i32, tracer: &mut T) {
-    let found = PAWN_CACHE.with(|cache| {
-        let bucket = unsafe { &(&*cache.get())[game.pawn_hash as usize & (PAWN_CACHE_SIZE - 1)] };
-        let entry = bucket.entries.iter().find(|e| e.hash == game.pawn_hash);
-        if let Some(e) = entry {
-            hand_pawn_inputs(tracer, game, phase, &e.terms, &e.w_passed, &e.b_passed);
-        }
-        entry.is_some()
-    });
-    if !found {
-        pawn_structure_of(game, phase, tracer);
-    }
-}
-
-/// [`evaluate_pawn_structure_traced`] with the pawns looked up.
-fn pawn_structure_of<T: EvaluationTracer>(game: &GameState, phase: i32, tracer: &mut T) -> i32 {
+    // For standalone call, we must fill the vectors
     EVAL_WHITE_PAWNS.with(|wp_cell| {
         EVAL_BLACK_PAWNS.with(|bp_cell| {
             let wp = unsafe { &mut *wp_cell.get() };
@@ -3973,7 +3946,7 @@ fn pawn_structure_of<T: EvaluationTracer>(game: &GameState, phase: i32, tracer: 
                 phase,
                 game.white_royals.as_slice(),
                 game.black_royals.as_slice(),
-                tracer,
+                &mut NoTrace,
                 wp,
                 bp,
             )
@@ -4100,7 +4073,7 @@ pub fn evaluate_pawn_structure_traced<T: EvaluationTracer>(
     PAWN_CACHE.with(|cache| {
         let cache_mut = unsafe { &mut *cache.get() };
         let bucket = &mut cache_mut[idx];
-        bucket.entries.swap(0, 1);
+        bucket.entries[1] = bucket.entries[0].clone();
         bucket.entries[0] = PawnCacheEntry {
             hash: pawn_hash,
             mg: core.mg,
@@ -5143,14 +5116,7 @@ mod tests {
         let mut game = GameState::new();
         game.setup_position_from_icn(icn);
         let k = game.white_royals[0];
-        king_rays_with_tactics(
-            &game.spatial_indices,
-            k.x,
-            k.y,
-            PlayerColor::White,
-            |_, _| {},
-        )
-        .2
+        king_rays_with_tactics(&game.spatial_indices, k.x, k.y, PlayerColor::White, |_, _| {}).2
     }
 
     #[test]

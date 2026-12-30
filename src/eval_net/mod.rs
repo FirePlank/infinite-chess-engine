@@ -56,13 +56,6 @@ pub fn generic_score(game: &crate::game::GameState, fc: &FeatureCollector, score
     nn.blend(game, fc, &x, score + sign * r)
 }
 
-/// The board net's own side-to-move score from the inputs `fc` holds.
-#[inline]
-pub fn net_score(game: &crate::game::GameState, fc: &FeatureCollector) -> Option<i32> {
-    let x = net_inputs(game, fc, nnue::DENSE, true);
-    nnue::NNUE.as_ref()?.score(game, fc, &x)
-}
-
 /// A specialized evaluator's side-to-move `score` blended with the board net trained on its
 /// variant, when there is one. The net reads the evaluator's own inputs, so it costs no
 /// second pass over the board.
