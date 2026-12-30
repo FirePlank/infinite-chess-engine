@@ -4529,7 +4529,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         static_eval += get_noise(searcher.seed, hash, searcher.noise_amp);
     }
     searcher.eval_stack[ply] = static_eval;
-    let room_above = if in_check { 1024 } else { searcher.room(hash).1 };
+    let room_above = if in_check {
+        1024
+    } else {
+        searcher.room(hash).1
+    };
     if ctx.excluded_move.is_none() {
         searcher.gain_record[ply] = 0;
     }

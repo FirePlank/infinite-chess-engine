@@ -42,8 +42,9 @@ thread_local! {
 }
 
 /// Factors of the levels in 1/1024: 0.15 apart on a log scale, level 7 the usual room.
-static SCALE: Lazy<[i32; LEVELS]> =
-    Lazy::new(|| std::array::from_fn(|i| (1024.0 * ((i as f64 - 7.0) * 0.15).exp()).round() as i32));
+static SCALE: Lazy<[i32; LEVELS]> = Lazy::new(|| {
+    std::array::from_fn(|i| (1024.0 * ((i as f64 - 7.0) * 0.15).exp()).round() as i32)
+});
 
 /// The usual room times this over 1024, below and above the score.
 #[inline]
