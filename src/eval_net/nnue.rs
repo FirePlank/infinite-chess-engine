@@ -11,6 +11,7 @@
 //! ancestor (a view whose royal anchor moved is rebuilt instead). Integer sums are exact in
 //! any order, so this always equals a rebuild. The relation rows are added to a copy.
 
+use super::doubt::ACTS;
 use super::features::{FeatureCollector, TAC_NET_INPUTS, tac_net_schema_hash};
 use super::relations;
 use super::weights::{EvalNetWeights, pad32};
@@ -555,7 +556,9 @@ impl Nnue {
                 crelu_bytes_avx2(&acc[us], &mut bytes[..ACC]);
                 crelu_bytes_avx2(&acc[1 - us], &mut bytes[ACC..]);
             }
-            return Some(super::inference::forward_split(&self.head, &self.head_l1, &x, &bytes));
+            return Some(self.noted(game, |acts| {
+                super::inference::forward_split(&self.head, &self.head_l1, &x, &bytes, acts)
+            }));
         }
         for (o, &a) in x[DENSE..DENSE + ACC].iter_mut().zip(&acc[us]) {
             *o = (a >> ACC_SHIFT).clamp(0, QA);
@@ -563,7 +566,23 @@ impl Nnue {
         for (o, &a) in x[DENSE + ACC..HEAD_IN].iter_mut().zip(&acc[1 - us]) {
             *o = (a >> ACC_SHIFT).clamp(0, QA);
         }
-        Some(super::inference::forward(&self.head, &x[..HEAD_IN]))
+        Some(self.noted(game, |acts| {
+            super::inference::forward_acts(&self.head, &x[..HEAD_IN], acts)
+        }))
+    }
+
+    /// Runs the head; the generic net also notes how far to trust its score.
+    #[inline(always)]
+    fn noted(&self, game: &GameState, run: impl FnOnce(Option<&mut [i16; ACTS]>) -> i32) -> i32 {
+        if self.id != 0 {
+            return run(None);
+        }
+        let mut acts = [0i16; ACTS];
+        let v = run(Some(&mut acts));
+        let pawns = game.white_pawn_count + game.black_pawn_count;
+        let pieces = i32::from(game.white_piece_count + game.black_piece_count - pawns);
+        super::doubt::note(&acts, v, pieces);
+        v
     }
 
     /// This net's score alone; a lead counts for more on a full board than on an empty one.
@@ -754,7 +773,7 @@ mod tests {
             let bytes: Vec<u8> = (0..2 * ACC)
                 .map(|_| if round == 0 { QA as u8 } else { next(QA as u32 + 1) as u8 })
                 .collect();
-            let split = forward_split(&n.head, &n.head_l1, &x, &bytes);
+            let split = forward_split(&n.head, &n.head_l1, &x, &bytes, None);
             for (o, &b) in x[DENSE..].iter_mut().zip(&bytes) {
                 *o = b as i16;
             }
