@@ -221,8 +221,8 @@ fn variant_eval(game: &GameState) -> i32 {
 /// The net's score is nearly flat once a side is winning, which leaves that side without
 /// a direction. Far ahead, it is worth something to have pieces near the enemy king.
 fn king_hunt(game: &GameState, eval: i32) -> i32 {
-    const FROM: i32 = 1700;
-    const FULL: i32 = 600;
+    const FROM: i32 = 700;
+    const FULL: i32 = 1600;
     const RANGE: i64 = 12;
     const STEP: i32 = 12;
     let ahead = (eval.abs() - FROM).min(FULL);
