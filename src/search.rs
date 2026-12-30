@@ -4,6 +4,7 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
+    t_l_above, t_l_all, t_l_back, t_l_below, t_l_check, t_l_counter, t_l_cut, t_l_kdist, t_l_kids, t_l_kids_all, t_l_noimp, t_l_off, t_l_oppw, t_l_room, t_l_ttcap, t_l_ttpv, t_l_value,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -5452,23 +5453,23 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             {
                 // In 1/1024 ply until the clamp below; the offset makes up for the terms no
                 // longer rounding down one by one.
-                reduction = get_lmr_fine(depth, legal_moves) - 400;
+                reduction = get_lmr_fine(depth, legal_moves) - t_l_off();
 
                 // Reduce more when position is not improving
                 if !improving {
-                    reduction += 1024;
+                    reduction += t_l_noimp();
                 }
 
                 // A capturing TT move means these quiets are competing against a
                 // tactical refutation, so they earn more reduction.
                 if tt_capture {
-                    reduction += 1024;
+                    reduction += t_l_ttcap();
                 }
 
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += 1550;
+                    reduction += t_l_cut();
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).
@@ -5503,6 +5504,46 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 let correction = (corrected_eval - raw_eval) * CORRHIST_GRAIN;
                 reduction -= (correction.abs() / 13).min(2048);
 
+                // Signals measured by searching reduced moves at full depth.
+                let gap = static_eval - alpha;
+                reduction += (-gap).clamp(0, 400) * t_l_below() / 100 - gap.clamp(0, 300) * t_l_above() / 100;
+                if all_node {
+                    reduction += t_l_all();
+                }
+                if tt_pv && !is_pv {
+                    reduction += t_l_ttpv();
+                }
+                if gives_check {
+                    reduction -= t_l_check();
+                }
+                if t_l_room() != 0 {
+                    let below = searcher.room(hash).0;
+                    reduction += (below - 1024) * t_l_room() / 1024;
+                }
+                if opponent_worsening {
+                    reduction -= t_l_oppw();
+                }
+                if t_l_counter() != 0 {
+                    let (pf, pt) = searcher.prev_move_stack[ply - 1];
+                    if pf < 256 && pt < 256 {
+                        let e = searcher.countermoves[hist_color(m.piece.color())][pf as usize][pt as usize];
+                        if e.0 != 0 && e.0 == p_type as u8 && e.1 == m.to.x as i32 && e.2 == m.to.y as i32 {
+                            reduction -= t_l_counter();
+                        }
+                    }
+                }
+                let king = if m.piece.color() == PlayerColor::White { game.black_royals.first() } else { game.white_royals.first() };
+                if t_l_kdist() != 0 && let Some(k) = king {
+                    let d = |c: &crate::board::Coordinate| (c.x - k.x).abs().max((c.y - k.y).abs()).clamp(1, 100) as u64;
+                    // Doublings of the distance in quarters, close enough.
+                    let l = |v: u64| { let z = 63 - v.leading_zeros() as i32; z * 4 + ((v << 2 >> z) as i32 - 4) };
+                    reduction -= (l(d(&m.from)) - l(d(&m.to))) * t_l_kdist() / 4;
+                }
+                reduction += (game.get_piece_value(m.piece.piece_type(), m.piece.color()).min(2000) - 500) * t_l_value() / 500;
+                if ply >= 2 && let Some(l) = searcher.move_history[ply - 2] && l.to == m.from && l.from == m.to {
+                    reduction += t_l_back();
+                }
+
                 // Shuffle penalty
                 if searcher.is_shuffling(game, &m, ply, is_capture) {
                     reduction += 1024;
@@ -5510,9 +5551,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // Increase reduction if next ply has a lot of fail highs
                 if ply + 1 < MAX_PLY && searcher.cutoff_cnt[ply + 1] > lmr_cutoff_thresh() {
-                    reduction += 1300;
+                    reduction += t_l_kids();
                     if all_node {
-                        reduction += 1250;
+                        reduction += t_l_kids_all();
                     }
                 }
 
