@@ -9,7 +9,6 @@ pub use features::{
     summarize_rays,
 };
 
-pub mod doubt;
 mod inference;
 pub mod nnue;
 pub mod relations;
