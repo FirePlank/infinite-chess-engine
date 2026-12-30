@@ -1894,12 +1894,12 @@ impl Searcher {
                 + opp_corr * 14
                 + minor_corr * 20
                 + mat_corr * 22
-                + lastmove_corr * 23)
+                + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
 
-        // Without this the side to move scores slightly too high.
-        let corrected = raw_eval + total_correction - 2 + self.optimism[color_idx & 1];
+        // Having the move is worth a little more than the net says.
+        let corrected = raw_eval + total_correction + 3 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -2384,7 +2384,7 @@ fn search_with_searcher(
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
             let lead = searcher.prev_score.clamp(-2000, 2000);
-            let lean = 20 * lead / (lead.abs() + 200);
+            let lean = 26 * lead / (lead.abs() + 200);
             searcher.optimism = if game.turn == PlayerColor::White {
                 [-lean, lean]
             } else {
@@ -5121,10 +5121,10 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         } else {
                             108
                         };
-                    let futility_value = static_eval + 60 + no_best + per_depth * adj_lmr_depth;
+                    let futility_value = static_eval + 40 + no_best + per_depth * adj_lmr_depth;
                     // Hopeless even with two plies of history credit: the later quiets
                     // are ordered worse and searched shallower, so stop generating them.
-                    if static_eval + 60 + no_best + 108 * (lmr_depth + 2) <= alpha {
+                    if static_eval + 40 + no_best + 108 * (lmr_depth + 2) <= alpha {
                         movegen.skip_quiet_moves();
                     }
                     if futility_value <= alpha {
@@ -5237,7 +5237,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }) {
             // Singular extension margin with TT Move History adjustment.
             let tt_history_adj = searcher.tt_move_history / 150;
-            let singular_beta = tt_s_base - (depth as i32) * 4 + tt_history_adj;
+            let singular_beta = tt_s_base - (depth as i32) * 5 + tt_history_adj;
 
             // Undo the TT move so we can search from the current position
             game.undo_move(&m, undo);
@@ -5290,8 +5290,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
             if se_value < singular_beta {
                 // TT move is singular - calculate extension level
-                let double_margin = (depth as i32) * 3 - (tt_capture as i32 * 5);
-                let triple_margin = (depth as i32) * 4 - (tt_capture as i32 * 10);
+                let double_margin = (depth as i32) * 4 - (tt_capture as i32 * 5);
+                let triple_margin = (depth as i32) * 5 - (tt_capture as i32 * 10);
 
                 extension = 1;
                 if se_value < singular_beta - double_margin {
@@ -5404,7 +5404,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += 1300;
+                    reduction += 1550;
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).
