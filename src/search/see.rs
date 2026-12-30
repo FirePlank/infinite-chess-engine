@@ -14,22 +14,22 @@ pub(crate) fn see_ge(game: &GameState, m: &Move, threshold: i32) -> bool {
     // Material won before any recapture: the captured piece plus any promotion gain.
     // A promotion leaves the promoted piece on the square, so that is what is at risk.
     let captured_val = if game.is_en_passant(m) {
-        game.get_piece_value(PieceType::Pawn, mover_color.opponent())
+        game.exchange_value(PieceType::Pawn, mover_color.opponent())
     } else {
         match game.board.get_piece(m.to.x, m.to.y) {
-            Some(p) => game.get_piece_value(p.piece_type(), p.color()),
+            Some(p) => game.exchange_value(p.piece_type(), p.color()),
             None => 0,
         }
     };
     let (promo_gain, mover_val) = match m.promotion {
         Some(promo) => {
-            let pv = game.get_piece_value(promo, mover_color);
+            let pv = game.exchange_value(promo, mover_color);
             (
-                pv - game.get_piece_value(m.piece.piece_type(), mover_color),
+                pv - game.exchange_value(m.piece.piece_type(), mover_color),
                 pv,
             )
         }
-        None => (0, game.get_piece_value(m.piece.piece_type(), mover_color)),
+        None => (0, game.exchange_value(m.piece.piece_type(), mover_color)),
     };
     let victim_val = captured_val + promo_gain;
     let attacker_val = mover_val;
@@ -63,10 +63,10 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     // (SEE then measures whether the moved piece can be safely placed on the
     // target square); a pawn for en passant (whose victim sits off m.to).
     let captured_val = if game.is_en_passant(m) {
-        game.get_piece_value(PieceType::Pawn, m.piece.color().opponent())
+        game.exchange_value(PieceType::Pawn, m.piece.color().opponent())
     } else {
         match game.board.get_piece(m.to.x, m.to.y) {
-            Some(p) => game.get_piece_value(p.piece_type(), p.color()),
+            Some(p) => game.exchange_value(p.piece_type(), p.color()),
             None => 0,
         }
     };
@@ -77,13 +77,13 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     let mover_color = m.piece.color();
     let (promo_gain, mover_val) = match m.promotion {
         Some(promo) => {
-            let pv = game.get_piece_value(promo, mover_color);
+            let pv = game.exchange_value(promo, mover_color);
             (
-                pv - game.get_piece_value(m.piece.piece_type(), mover_color),
+                pv - game.exchange_value(m.piece.piece_type(), mover_color),
                 pv,
             )
         }
-        None => (0, game.get_piece_value(m.piece.piece_type(), mover_color)),
+        None => (0, game.exchange_value(m.piece.piece_type(), mover_color)),
     };
 
     /// Represents an attacker looking on the target square.
@@ -170,7 +170,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                     let pos = Coordinate::new(nx * 8 + (i % 8) as i64, ny * 8 + (i / 8) as i64);
                     if pos != m.from {
                         attackers.push(Attacker {
-                            value: game.get_piece_value(p.piece_type(), p.color()),
+                            value: game.exchange_value(p.piece_type(), p.color()),
                             color: p.color(),
                             pos,
                             ray_idx: None,
@@ -204,7 +204,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                 let pos = Coordinate::new(nx * 8 + (i % 8) as i64, ny * 8 + (i / 8) as i64);
                 if pos != m.from {
                     attackers.push(Attacker {
-                        value: game.get_piece_value(PieceType::Pawn, color),
+                        value: game.exchange_value(PieceType::Pawn, color),
                         color,
                         pos,
                         ray_idx: None,
@@ -251,7 +251,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                     )
                 {
                     attackers.push(Attacker {
-                        value: game.get_piece_value(p.piece_type(), p.color()),
+                        value: game.exchange_value(p.piece_type(), p.color()),
                         color: p.color(),
                         pos,
                         ray_idx: None,
@@ -374,7 +374,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                 // Avoid double-counting a piece already added by the 3x3 scan.
                 if dist > 8 || !attackers.iter().any(|a| a.pos == pos) {
                     attackers.push(Attacker {
-                        value: game.get_piece_value(pt, p.color()),
+                        value: game.exchange_value(pt, p.color()),
                         color: p.color(),
                         pos,
                         ray_idx: Some(r),
@@ -452,7 +452,7 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
 
                     if can_xray {
                         attackers.push(Attacker {
-                            value: game.get_piece_value(npt, np.color()),
+                            value: game.exchange_value(npt, np.color()),
                             color: np.color(),
                             pos: Coordinate::new(nx, ny),
                             ray_idx: Some(r),
@@ -601,7 +601,7 @@ mod tests {
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
 
-        let rook = game.get_piece_value(PieceType::Rook, PlayerColor::White);
+        let rook = game.exchange_value(PieceType::Rook, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             -rook,
@@ -629,8 +629,8 @@ mod tests {
         );
         m.promotion = Some(PieceType::Queen);
 
-        let q = game.get_piece_value(PieceType::Queen, PlayerColor::White);
-        let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
+        let q = game.exchange_value(PieceType::Queen, PlayerColor::White);
+        let p = game.exchange_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             q - p,
@@ -652,7 +652,7 @@ mod tests {
         );
         m.promotion = Some(PieceType::Queen);
 
-        let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
+        let p = game.exchange_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             -p,
@@ -682,7 +682,7 @@ mod tests {
             game.is_en_passant(&m),
             "move should be detected as en passant"
         );
-        let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
+        let p = game.exchange_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             p,
@@ -706,7 +706,7 @@ mod tests {
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
 
-        let r = game.get_piece_value(PieceType::Rook, PlayerColor::White);
+        let r = game.exchange_value(PieceType::Rook, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             r,
@@ -770,7 +770,7 @@ mod tests {
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
 
-        let b = game.get_piece_value(PieceType::Bishop, PlayerColor::White);
+        let b = game.exchange_value(PieceType::Bishop, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             b,
@@ -792,8 +792,8 @@ mod tests {
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
 
-        let r = game.get_piece_value(PieceType::Rook, PlayerColor::White);
-        let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
+        let r = game.exchange_value(PieceType::Rook, PlayerColor::White);
+        let p = game.exchange_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
             static_exchange_eval_impl(&game, &m),
             p - r,
