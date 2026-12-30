@@ -4,7 +4,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_c_idle, t_s_cut, t_s_dn,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -5103,10 +5102,10 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             let mut quiets = by_room(lmp_count as i32, room_above);
             // A quiet hardly ever makes up for a static evaluation well short of alpha.
             if !in_check && static_eval < alpha - 75 {
-                quiets = quiets * crate::search::params::t_s_dn() / 100;
+                quiets = quiets * 11 / 20;
             }
             if cut_node {
-                quiets = quiets * crate::search::params::t_s_cut() / 100;
+                quiets = quiets * 17 / 20;
             }
             lmp_count = quiets.max(1) as usize;
 
@@ -5946,10 +5945,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             TTFlag::None => false, // Should never happen, but be safe
         };
 
-        // The evaluation was right as far as this search can tell: old corrections fade.
-        if crate::search::params::t_c_idle() != 0 && best_move_is_quiet && !should_update && depth >= 2 {
-            searcher.update_correction_history(game, depth / 2, raw_eval, raw_eval, true, false, prev_move_idx);
-        }
         if best_move_is_quiet && should_update {
             searcher.update_correction_history(
                 game,

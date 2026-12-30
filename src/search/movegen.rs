@@ -714,7 +714,7 @@ impl StagedMoveGen {
         // quiet: full-width searching it costs ~20% nodes, and returning here also
         // skips the attack scan below for a move that almost never attacks anything.
         if crate::moves::is_far_escape_move(m) {
-            return (-crate::search::params::t_o_good() - 1, None);
+            return (GOOD_QUIET_THRESHOLD - 1, None);
         }
 
         // Countermove bonus
@@ -731,7 +731,7 @@ impl StagedMoveGen {
                 && entry.1 == m.to.x as i32
                 && entry.2 == m.to.y as i32
             {
-                score += crate::search::params::t_o_ctr() * 1000;
+                score += sort_countermove();
             }
         }
 
@@ -748,13 +748,13 @@ impl StagedMoveGen {
                     .get_unchecked(side)
                     .get_unchecked(pt_idx)
                     .get_unchecked(idx);
-                score += val * crate::search::params::t_o_main() / 3;
+                score += val * 5 / 3;
             }
         }
 
         // Pawn history: pawnHistory[pawn_hash % SIZE][piece][to]
         let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
-        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * crate::search::params::t_o_pawn() / 3;
+        score += searcher.pawn_hist(ph_idx, pt_idx, idx) * 4 / 3;
 
         // Continuation history - Optimized using pre-calculated indices
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
@@ -766,38 +766,17 @@ impl StagedMoveGen {
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
             let val = searcher.cont_history[slot][prev_cap][prev_ic][prev_piece][prev_to_h]
                 [cur_from_hash][cur_to_hash] as i32;
-            score += (val * CONT_WEIGHTS[idx]) / 1024 * crate::search::params::t_o_cont() / 100;
+            score += (val * CONT_WEIGHTS[idx]) / 1024;
         }
 
         let gives_check = Self::move_gives_check_fast(game, m);
-        if gives_check {
-            score += if super::see_ge(game, m, -75) { 24000 } else { crate::search::params::t_o_chkbad() };
-        }
-        if crate::search::params::t_o_type() != 0 {
-            score += match m.piece.piece_type() {
-                PieceType::King => -8000,
-                PieceType::Queen => -9000,
-                PieceType::Amazon => -7500,
-                PieceType::Chancellor => -5400,
-                PieceType::Archbishop => -3300,
-                PieceType::Rose => -2900,
-                PieceType::Knight => -4100,
-                PieceType::Rook => -2000,
-                PieceType::Pawn => 8000,
-                PieceType::Knightrider => 6000,
-                _ => 0,
-            };
-        }
-        if crate::search::params::t_o_see() != 0 && self.depth >= 6 && !m.piece.piece_type().is_royal() {
-            let loss = -super::see::static_exchange_eval_impl(game, m, -1000);
-            if loss > 0 {
-                score -= 25000 + loss.min(1000) * 80;
-            }
+        if gives_check && super::see_ge(game, m, -75) {
+            score += 24000;
         }
 
         score += searcher.from_to_history[crate::search::hist_color(m.piece.color())]
             [crate::search::from_to_key(m)]
-            * crate::search::params::t_o_ft()
+            * 7
             / 4;
 
         // Moving an attacked piece away saves material, so order it early or LMR and
@@ -806,7 +785,7 @@ impl StagedMoveGen {
         if mover_val >= 250
             && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
         {
-            score += (mover_val * crate::search::params::t_o_esc()).min(crate::search::params::t_o_esc() * 4000 / 3);
+            score += (mover_val * 45).min(60000);
         }
 
         // Pieces heading for the enemy king, by how many times nearer they get.
@@ -880,7 +859,7 @@ impl StagedMoveGen {
                 } else {
                     18
                 };
-                score += (best_vv * weight).min(36000) * crate::search::params::t_o_att() / 100;
+                score += (best_vv * weight).min(36000);
             }
         }
 
@@ -1420,7 +1399,7 @@ impl StagedMoveGen {
                     }
 
                     while self.cur < self.end_generated {
-                        if self.moves[self.cur].score > -crate::search::params::t_o_good() {
+                        if self.moves[self.cur].score > GOOD_QUIET_THRESHOLD {
                             let sm = self.moves[self.cur];
                             self.cur += 1;
                             self.cached_gives_check = sm.gives_check;
