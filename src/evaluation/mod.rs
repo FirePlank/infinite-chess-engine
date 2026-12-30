@@ -8,6 +8,7 @@ pub mod helpers;
 pub mod insufficient_material;
 pub mod mating_sets;
 pub mod mop_up;
+pub(crate) mod net_pass;
 pub mod params;
 pub mod piece_reach;
 pub mod variants;

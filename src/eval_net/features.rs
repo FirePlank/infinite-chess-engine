@@ -407,53 +407,6 @@ impl EvaluationTracer for FeatureCollector {
     }
 }
 
-/// The collector for the board net alone: the same inputs without any weighted term.
-pub struct InputsOnly(pub FeatureCollector);
-
-impl EvaluationTracer for InputsOnly {
-    const WANTS_INPUTS: bool = true;
-    const WANTS_SCORE: bool = false;
-
-    #[inline(always)]
-    fn record(&mut self, _term: &str, _white: i32, _black: i32) {}
-
-    #[inline]
-    fn is_active(&self) -> bool {
-        false
-    }
-
-    #[inline]
-    fn record_inputs(&mut self, inputs: &EvalNetInputs) {
-        self.0.record_inputs(inputs);
-    }
-
-    #[inline]
-    fn record_pawn_inputs(&mut self, pawn: &PawnNetInputs) {
-        self.0.record_pawn_inputs(pawn);
-    }
-
-    #[inline]
-    fn checkers(&mut self, royal: PlayerColor) -> Option<&mut Checkers> {
-        self.0.checkers(royal)
-    }
-
-    #[inline]
-    fn king_line(&mut self, own: PlayerColor, slider: PieceType, between: Piece) {
-        self.0.king_line(own, slider, between);
-    }
-
-    #[inline]
-    fn slider_hits(
-        &mut self,
-        own: PlayerColor,
-        pt: PieceType,
-        ends: [crate::moves::LineEnd; 2],
-        at: impl Fn(i64) -> (i64, i64),
-    ) {
-        self.0.slider_hits(own, pt, ends, at);
-    }
-}
-
 /// Centipawn-scale value: quartered and clamped so the whole vector fits a
 /// small integer range the quantized first layer can digest.
 #[inline]
@@ -786,10 +739,10 @@ mod tests {
         assert_ne!(schema_hash(), 0);
     }
 
-    /// The pass without weighted terms must hand the board net the inputs the full pass
-    /// does, wherever the net was trained to read them.
+    /// The board net's own pass must hand it the inputs the full evaluation does, wherever
+    /// the net was trained to read them.
     #[test]
-    fn inputs_only_pass_matches_the_full_one() {
+    fn net_pass_matches_the_full_evaluation() {
         use crate::Variant::*;
         let side = [
             1, 2, 3, 4, 14, 15, 16, 17, 18, 19, 20, 21, 27, 28, 29, 30, 31, 32, 33, 36, 37,
@@ -816,21 +769,21 @@ mod tests {
         ] {
             let mut g = crate::game::GameState::new();
             g.setup_position_from_icn(v.starting_icn());
-            for ply in 0..80 {
+            for ply in 0..150 {
                 let mut full = FeatureCollector::default();
                 base::evaluate_inner_traced(&g, &mut full);
-                let mut bare = InputsOnly(FeatureCollector::default());
-                base::evaluate_inner_traced(&g, &mut bare);
+                let mut bare = FeatureCollector::default();
+                crate::evaluation::net_pass::gather(&g, &mut bare);
                 let (a, b) = (
                     super::super::net_inputs(&g, &full, TAC_NET_INPUTS, true),
-                    super::super::net_inputs(&g, &bare.0, TAC_NET_INPUTS, true),
+                    super::super::net_inputs(&g, &bare, TAC_NET_INPUTS, true),
                 );
                 for &c in &kept {
                     assert_eq!(a[c], b[c], "{v:?} ply {ply} input {c}");
                 }
                 // Same dense inputs, so only the relation rows can tell them apart.
                 let score = |fc| nn.evaluate_dense(&g, Some(fc), &a);
-                assert_eq!(score(&full), score(&bare.0), "{v:?} ply {ply} relations");
+                assert_eq!(score(&full), score(&bare), "{v:?} ply {ply} relations");
                 let moves: Vec<_> = g
                     .get_pseudo_legal_moves()
                     .into_iter()
@@ -847,7 +800,15 @@ mod tests {
                 rng = rng
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
-                let m = moves[(rng >> 33) as usize % moves.len()].clone();
+                // Captures first, so the armies thin out and pieces leave their tiles.
+                let hits = |m: &crate::moves::Move| g.board.get_piece(m.to.x, m.to.y).is_some();
+                let from = (rng >> 33) as usize % moves.len();
+                let any = moves.iter().cycle().skip(from).take(moves.len());
+                let m = any
+                    .clone()
+                    .find(|m| hits(m))
+                    .unwrap_or(&moves[from])
+                    .clone();
                 g.make_move(&m);
             }
         }

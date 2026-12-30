@@ -5,7 +5,7 @@ pub mod features;
 pub mod variant_features;
 
 pub use features::{
-    EvalNetInputs, FeatureCollector, InputsOnly, NUM_FEATURES, PawnNetInputs, feature_vector, schema_hash,
+    EvalNetInputs, FeatureCollector, NUM_FEATURES, PawnNetInputs, feature_vector, schema_hash,
     summarize_rays,
 };
 
