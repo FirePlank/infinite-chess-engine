@@ -4,7 +4,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_c_all, t_c_mat, t_c_min, t_c_n1, t_c_n2, t_c_orate, t_c_own, t_c_rate, t_c_room, t_l_pvcap, t_ph_net, t_s_cut, t_s_dn, t_s_gap, t_s_noimp,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1105,9 +1104,7 @@ pub struct Searcher {
     // Stores eval at each ply to detect if position is improving
     pub eval_stack: Vec<i32>,
     /// Last known doubt about positions' static evaluations: a byte of key, then the levels.
-    doubts: Box<[u64]>,
-    /// Corrections by how the net saw the position (`doubt::keys`).
-    net_corrhist: Box<[[[i32; CORRHIST_SIZE]; 2]; 2]>,
+    doubts: Box<[u16]>,
     /// Best gain in static evaluation a reduced move of the node at each ply has shown.
     gain_record: Vec<i32>,
 
@@ -1305,7 +1302,6 @@ impl Searcher {
             prev_move_stack: vec![(0, 0); MAX_PLY],
             eval_stack: vec![0; MAX_PLY],
             doubts: vec![0x0077; DOUBTS].into_boxed_slice(),
-            net_corrhist: zeroed_box(),
             gain_record: vec![0; MAX_PLY],
             best_move_root: None,
             prev_score: 0,
@@ -1550,11 +1546,6 @@ impl Searcher {
         }
 
         // Reset correction histories
-        for t in self.net_corrhist.iter_mut() {
-            for row in t.iter_mut() {
-                row.fill(0);
-            }
-        }
         for row in self.nonpawn_corrhist.iter_mut() {
             row.fill(0);
         }
@@ -1755,13 +1746,14 @@ impl Searcher {
     #[inline]
     pub fn update_pawn_history(
         &mut self,
-        ph_idx: usize,
+        pawn_hash: u64,
         piece: PieceType,
         to_hash: usize,
         bonus: i32,
     ) {
         let max_h = params::history_max_gravity();
         let clamped = bonus.clamp(-max_h, max_h);
+        let ph_idx = (pawn_hash & PAWN_HISTORY_MASK) as usize;
         self.pawn_hist_apply(ph_idx, piece as usize, to_hash, clamped);
     }
 
@@ -1884,8 +1876,7 @@ impl Searcher {
         doubt::reset();
         let v = evaluate(game);
         let slot = (game.hash >> 20) as usize & (DOUBTS - 1);
-        let (a, b, c) = doubt::keys();
-        self.doubts[slot] = game.hash >> 48 << 48 | (a as u64) << 34 | (b as u64) << 20 | (c as u64) << 8 | doubt::last() as u64;
+        self.doubts[slot] = (game.hash >> 48) as u16 & 0xFF00 | u16::from(doubt::last());
         v
     }
 
@@ -1893,28 +1884,11 @@ impl Searcher {
     #[inline]
     fn room(&self, hash: u64) -> (i32, i32) {
         let d = self.doubts[(hash >> 20) as usize & (DOUBTS - 1)];
-        if d >> 48 == hash >> 48 {
+        if d & 0xFF00 == (hash >> 48) as u16 & 0xFF00 {
             doubt::scale(d as u8)
         } else {
             (1024, 1024)
         }
-    }
-
-    /// How the net saw this position, if still known.
-    #[inline]
-    fn net_keys(&self, hash: u64) -> Option<(u16, u16, u16)> {
-        let d = self.doubts[(hash >> 20) as usize & (DOUBTS - 1)];
-        let k = ((d >> 34) as u16 & 0x3FFF, (d >> 20) as u16 & 0x3FFF, (d >> 8) as u16 & 0x3FF);
-        (d >> 48 == hash >> 48 && k.0 != 0).then_some(k)
-    }
-
-    /// Row of the pawn history for this position.
-    #[inline]
-    pub fn pawn_row(&self, game: &GameState) -> usize {
-        if t_ph_net() != 0 && let Some(k) = self.net_keys(game.hash) {
-            return k.2 as usize;
-        }
-        (game.pawn_hash & PAWN_HISTORY_MASK) as usize
     }
 
     #[inline]
@@ -1953,22 +1927,17 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            let (n1, n2) = match self.net_keys(game.hash) {
-                Some((a, b, _)) => (self.net_corrhist[0][color_idx][a as usize], self.net_corrhist[1][color_idx][b as usize]),
-                None => (0, 0),
-            };
-            (n1 * t_c_n1() + n2 * t_c_n2() + nonpawn_corr * t_c_own()
+            (nonpawn_corr * 25
                 + opp_corr * 14
-                + minor_corr * t_c_min()
-                + mat_corr * t_c_mat()
+                + minor_corr * 20
+                + mat_corr * 22
                 + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // The less certain the net, the more its past mistakes say.
         let (below, above) = self.room(game.hash);
-        let total_correction = total_correction * t_c_all() / 100;
-        let total_correction = total_correction * (1024 + ((below + above) / 2 - 1024) * t_c_room() / 100) / 1024;
+        let total_correction = by_room(total_correction, (below + above) / 2);
 
         // Having the move is worth a little more than the net says.
         let corrected = raw_eval + total_correction + 1 + self.optimism[color_idx & 1];
@@ -2005,16 +1974,6 @@ impl Searcher {
         let weight = ((depth * depth + 2 * depth + 1) as i32).clamp(1, 128);
         let scaled_diff = diff * CORRHIST_GRAIN;
 
-        if let Some((a, b, _)) = self.net_keys(game.hash) {
-            let weight = (weight * t_c_rate()).min(CORRHIST_WEIGHT_SCALE);
-            for (t, k) in [(0, a), (1, b)] {
-                let e = &mut self.net_corrhist[t][color_idx][k as usize];
-                *e = ((*e as i64 * (CORRHIST_WEIGHT_SCALE - weight) as i64 + scaled_diff as i64 * weight as i64)
-                    / CORRHIST_WEIGHT_SCALE as i64) as i32;
-            }
-        }
-
-        let weight = (weight * t_c_orate()).min(CORRHIST_WEIGHT_SCALE);
         // Update non-pawn + material + minor + last-move.
         let nonpawn_hash = if color_idx == 0 {
             game.white_nonpawn_hash
@@ -3982,7 +3941,7 @@ fn negamax_root(
         // Read before the move: making it changes the pawn hash the history is keyed by.
         let root_hist = {
             let idx = hash_move_dest(m);
-            let ph = searcher.pawn_row(game);
+            let ph = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
             searcher.history[hist_color(m.piece.color())][root_piece as usize][idx]
                 + searcher.pawn_hist(ph, root_piece as usize, idx)
         };
@@ -4184,7 +4143,7 @@ fn promotion_dominated(pt: PieceType, allowed: u32) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn update_quiet_best_stats(
     searcher: &mut Searcher,
-    pawn_row: usize,
+    pawn_hash: u64,
     m: &Move,
     quiets_searched: &[Move],
     ply: usize,
@@ -4198,7 +4157,7 @@ fn update_quiet_best_stats(
 
     searcher.update_history(m.piece.color(), m.piece.piece_type(), idx, bonus);
     searcher.update_pawn_history(
-        pawn_row,
+        pawn_hash,
         m.piece.piece_type(),
         idx,
         bonus * pawn_history_bonus_scale(),
@@ -4221,7 +4180,7 @@ fn update_quiet_best_stats(
         }
         searcher.update_history(quiet.piece.color(), quiet.piece.piece_type(), qidx, -malus);
         searcher.update_pawn_history(
-            pawn_row,
+            pawn_hash,
             quiet.piece.piece_type(),
             qidx,
             -malus * pawn_history_malus_scale() / 16,
@@ -5128,7 +5087,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // tactic IS a quiet pawn-takes-obstacle, so pruning sooner discards it.
             let mut lmp_count = lmp_base() + depth * depth * lmp_depth_mult();
             if !improving {
-                lmp_count = lmp_count * t_s_noimp() as usize / 100;
+                lmp_count = lmp_count * 21 / 50;
             }
             if world_size <= LMP_BOUNDED_WORLD
                 && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
@@ -5142,11 +5101,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // More of them where the static evaluation may be well short of the truth.
             let mut quiets = by_room(lmp_count as i32, room_above);
             // A quiet hardly ever makes up for a static evaluation well short of alpha.
-            if !in_check && static_eval < alpha - t_s_gap() {
-                quiets = quiets * t_s_dn() / 100;
+            if !in_check && static_eval < alpha - 75 {
+                quiets = quiets * 11 / 20;
             }
             if cut_node {
-                quiets = quiets * t_s_cut() / 100;
+                quiets = quiets * 17 / 20;
             }
             lmp_count = quiets.max(1) as usize;
 
@@ -5189,7 +5148,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 let hist_idx = hash_move_dest(&m);
                 let main_hist =
                     searcher.history[hist_color(m.piece.color())][p_type as usize][hist_idx];
-                let ph_idx = searcher.pawn_row(game);
+                let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
                 let pawn_h = searcher.pawn_hist(ph_idx, p_type as usize, hist_idx);
                 let mut cont_h = 0i32;
                 {
@@ -5295,7 +5254,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         // Pawn history is keyed on the position where the move is chosen (the
         // parent). Capture it before make_move so the LMR/HLP reductions read
         // the same slot the cutoff updates write, instead of the child's hash.
-        let parent_pawn_row = searcher.pawn_row(game);
+        let parent_pawn_hash = game.pawn_hash;
 
         let mut undo = game.make_move(&m);
 
@@ -5529,7 +5488,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // History-adjusted LMR
                 let hist_idx = hash_move_dest(&m);
-                let ph_idx = parent_pawn_row;
+                let ph_idx = (parent_pawn_hash & PAWN_HISTORY_MASK) as usize;
                 let hist_score =
                     searcher.history[hist_color(m.piece.color())][p_type as usize][hist_idx];
                 let pawn_score = searcher.pawn_hist(ph_idx, p_type as usize, hist_idx);
@@ -5578,11 +5537,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     reduction -= 1024;
                 }
 
-                // On the principal variation at most the formula less one ply (Kairos).
-                if t_l_pvcap() != 0 && is_pv {
-                    reduction = reduction.min(get_lmr_fine(depth, legal_moves) - 400 - 1024);
-                }
-
                 // Ensure reduction stays in valid range [0, depth-2]. The upper
                 // bound needs flooring: lmr_min_depth of 1 lets depth 1 through,
                 // and clamp panics when min > max.
@@ -5609,7 +5563,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 && !is_loss(best_score)
             {
                 let idx = hash_move_dest(&m);
-                let ph_idx = parent_pawn_row;
+                let ph_idx = (parent_pawn_hash & PAWN_HISTORY_MASK) as usize;
                 let mut value = searcher.history[hist_color(m.piece.color())][p_type as usize][idx]
                     + searcher.pawn_hist(ph_idx, p_type as usize, idx);
                 // A move that follows the last two plies well is no stranger, as in the
@@ -5772,10 +5726,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // so children see the actual parent move rather than only a cutoff.
 
             if !is_capture {
-                let row = searcher.pawn_row(game);
                 update_quiet_best_stats(
                     searcher,
-                    row,
+                    game.pawn_hash,
                     &m,
                     &quiets_searched,
                     ply,
@@ -5807,10 +5760,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         && best_score < beta
         && let Some(bm) = best_move
     {
-        let row = searcher.pawn_row(game);
         update_quiet_best_stats(
             searcher,
-            row,
+            game.pawn_hash,
             &bm,
             quiets_searched
                 .iter()
@@ -5960,7 +5912,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // Update pawn history for non-pawn, non-promotion opponent moves
                 if prev_pt != PieceType::Pawn as usize && prev_move.promotion.is_none() {
-                    let ph_idx = searcher.pawn_row(game);
+                    let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
                     let pawn_adj =
                         (bonus * params::pawn_history_bonus_scale()).clamp(-max_h, max_h);
                     searcher.pawn_hist_apply(ph_idx, prev_pt, prev_idx, pawn_adj);
