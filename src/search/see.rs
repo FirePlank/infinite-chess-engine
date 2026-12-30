@@ -50,12 +50,13 @@ pub(crate) fn see_ge(game: &GameState, m: &Move, threshold: i32) -> bool {
     }
 
     // Need full SEE for complex cases
-    static_exchange_eval_impl(game, m) >= threshold
+    static_exchange_eval_impl(game, m, threshold) >= threshold
 }
 
 /// Net material gain in centipawns for the side to move if both sides capture
-/// optimally on `m`'s destination square.
-pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
+/// optimally on `m`'s destination square. Once it is sure to be below `floor` an upper
+/// bound that is also below it is returned instead.
+pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move, floor: i32) -> i32 {
     let target_x = m.to.x;
     let target_y = m.to.y;
 
@@ -103,6 +104,13 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
 
     let mut side = mover_color;
     let mut occ_val = mover_val;
+
+    // An enemy piece that can recapture leaves us at most this: the recapture comes from it
+    // or a cheaper one, and all we can win back is the piece that made it.
+    let bound = |value: i32, color: PlayerColor| {
+        let left = gain[0] - mover_val + value;
+        (color != mover_color && left < floor).then_some(left)
+    };
 
     // 2. Active Attacker Collection
     // We use a SmallVec for the active attackers (those we've already found)
@@ -169,12 +177,17 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                 if matches_mask(p.piece_type(), req_mask) {
                     let pos = Coordinate::new(nx * 8 + (i % 8) as i64, ny * 8 + (i / 8) as i64);
                     if pos != m.from {
+                        let value = game.get_piece_value(p.piece_type(), p.color());
+                        let is_royal = p.piece_type().is_royal();
+                        if !is_royal && let Some(left) = bound(value, p.color()) {
+                            return left;
+                        }
                         attackers.push(Attacker {
-                            value: game.get_piece_value(p.piece_type(), p.color()),
+                            value,
                             color: p.color(),
                             pos,
                             ray_idx: None,
-                            is_royal: p.piece_type().is_royal(),
+                            is_royal,
                         });
                     }
                 }
@@ -203,8 +216,12 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
                 bits &= bits - 1;
                 let pos = Coordinate::new(nx * 8 + (i % 8) as i64, ny * 8 + (i / 8) as i64);
                 if pos != m.from {
+                    let value = game.get_piece_value(PieceType::Pawn, color);
+                    if let Some(left) = bound(value, color) {
+                        return left;
+                    }
                     attackers.push(Attacker {
-                        value: game.get_piece_value(PieceType::Pawn, color),
+                        value,
                         color,
                         pos,
                         ray_idx: None,
@@ -263,45 +280,53 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
     }
 
     // B. Lazy Ray Discovery (Sliding Pieces + Distant Knights/Kings)
-    // We only find the FIRST blocker on each ray. One scan per line yields both of
-    // its rays, in the same order as ray_dirs 0..8.
+    // We only find the FIRST blocker on each ray. One scan per line yields both of its
+    // rays; each line is looked up when its first ray comes up.
     let mut slider_first: [Option<(i64, i64, Piece)>; 8] = [None; 8];
-    {
-        let idx = &game.spatial_indices;
-        let (k1, k2) = (target_x - target_y, target_x + target_y);
-        let at = |e: crate::moves::LineEnd, to_xy: &dyn Fn(i64) -> (i64, i64)| {
-            e.map(|(c, packed)| {
-                let (x, y) = to_xy(c);
-                (x, y, Piece::from_packed(packed))
-            })
-        };
-        if let Some(l) = idx.rows.get(&target_y) {
-            let (f, b) = l.neighbors(target_x);
-            slider_first[0] = at(f, &|c| (c, target_y));
-            slider_first[1] = at(b, &|c| (c, target_y));
-        }
-        if let Some(l) = idx.cols.get(&target_x) {
-            let (f, b) = l.neighbors(target_y);
-            slider_first[2] = at(f, &|c| (target_x, c));
-            slider_first[3] = at(b, &|c| (target_x, c));
-        }
-        if let Some(l) = idx.diag1.get(&k1) {
-            let (f, b) = l.neighbors(target_x);
-            slider_first[4] = at(f, &|c| (c, c - k1));
-            slider_first[7] = at(b, &|c| (c, c - k1));
-        }
-        if let Some(l) = idx.diag2.get(&k2) {
-            let (f, b) = l.neighbors(target_x);
-            slider_first[5] = at(f, &|c| (c, k2 - c));
-            slider_first[6] = at(b, &|c| (c, k2 - c));
-        }
-    }
+    let (k1, k2) = (target_x - target_y, target_x + target_y);
+    let at = |e: crate::moves::LineEnd, to_xy: &dyn Fn(i64) -> (i64, i64)| {
+        e.map(|(c, packed)| {
+            let (x, y) = to_xy(c);
+            (x, y, Piece::from_packed(packed))
+        })
+    };
     let riders = game.spatial_indices.has_knightrider;
     let rays = if riders[0] || riders[1] { 16 } else { 8 };
     for (r, &(dx, dy)) in RAY_DIRS[..rays].iter().enumerate() {
         let mut found_pos: Option<(i64, i64, Piece)> = None;
 
         if r < 8 {
+            match r {
+                0 => {
+                    if let Some(l) = idx.rows.get(&target_y) {
+                        let (f, b) = l.neighbors(target_x);
+                        slider_first[0] = at(f, &|c| (c, target_y));
+                        slider_first[1] = at(b, &|c| (c, target_y));
+                    }
+                }
+                2 => {
+                    if let Some(l) = idx.cols.get(&target_x) {
+                        let (f, b) = l.neighbors(target_y);
+                        slider_first[2] = at(f, &|c| (target_x, c));
+                        slider_first[3] = at(b, &|c| (target_x, c));
+                    }
+                }
+                4 => {
+                    if let Some(l) = idx.diag1.get(&k1) {
+                        let (f, b) = l.neighbors(target_x);
+                        slider_first[4] = at(f, &|c| (c, c - k1));
+                        slider_first[7] = at(b, &|c| (c, c - k1));
+                    }
+                }
+                5 => {
+                    if let Some(l) = idx.diag2.get(&k2) {
+                        let (f, b) = l.neighbors(target_x);
+                        slider_first[5] = at(f, &|c| (c, k2 - c));
+                        slider_first[6] = at(b, &|c| (c, k2 - c));
+                    }
+                }
+                _ => {}
+            }
             found_pos = slider_first[r];
         } else {
             // Knightrider Rays. Capped at the same hop count `is_square_attacked`
@@ -373,8 +398,14 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move) -> i32 {
             if can_attack {
                 // Avoid double-counting a piece already added by the 3x3 scan.
                 if dist > 8 || !attackers.iter().any(|a| a.pos == pos) {
+                    let value = game.get_piece_value(pt, p.color());
+                    if !pt.is_royal()
+                        && let Some(left) = bound(value, p.color())
+                    {
+                        return left;
+                    }
                     attackers.push(Attacker {
-                        value: game.get_piece_value(pt, p.color()),
+                        value,
                         color: p.color(),
                         pos,
                         ray_idx: Some(r),
@@ -503,7 +534,7 @@ mod tests {
             Piece::new(PieceType::Pawn, PlayerColor::White),
         );
 
-        let see_val = static_exchange_eval_impl(&game, &m);
+        let see_val = static_exchange_eval_impl(&game, &m, i32::MIN);
         assert_eq!(see_val, 100, "Pawn takes pawn should yield 100 cp");
     }
 
@@ -518,7 +549,7 @@ mod tests {
             Piece::new(PieceType::Queen, PlayerColor::White),
         );
 
-        let see_val = static_exchange_eval_impl(&game, &m);
+        let see_val = static_exchange_eval_impl(&game, &m, i32::MIN);
         // Queen takes pawn (+100), then pawn takes queen (-1350), net = -1250
         assert!(
             see_val < 0,
@@ -569,7 +600,7 @@ mod tests {
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
 
-        let see_val = static_exchange_eval_impl(&game, &m);
+        let see_val = static_exchange_eval_impl(&game, &m, i32::MIN);
         assert_eq!(see_val, 0, "Non-capture should return 0");
     }
 
@@ -584,7 +615,7 @@ mod tests {
             Coordinate::new(5, 5),
             Piece::new(PieceType::Rook, PlayerColor::White),
         );
-        assert_eq!(static_exchange_eval_impl(&game, &m), 0);
+        assert_eq!(static_exchange_eval_impl(&game, &m, i32::MIN), 0);
         assert!(see_ge(&game, &m, 0), "Safe quiet move meets threshold 0");
         assert!(!see_ge(&game, &m, 1), "Quiet move can never gain material");
     }
@@ -603,7 +634,7 @@ mod tests {
 
         let rook = game.get_piece_value(PieceType::Rook, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             -rook,
             "Quiet move hanging the rook to a pawn should be -rook"
         );
@@ -632,7 +663,7 @@ mod tests {
         let q = game.get_piece_value(PieceType::Queen, PlayerColor::White);
         let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             q - p,
             "Safe promotion should net queen minus pawn"
         );
@@ -654,7 +685,7 @@ mod tests {
 
         let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             -p,
             "Promotion hanging the new queen to a pawn nets -pawn"
         );
@@ -684,7 +715,7 @@ mod tests {
         );
         let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             p,
             "En passant should be valued as winning a pawn, not 0 (quiet)"
         );
@@ -708,7 +739,7 @@ mod tests {
 
         let r = game.get_piece_value(PieceType::Rook, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             r,
             "Rook battery should win a rook through the vacated square"
         );
@@ -730,7 +761,7 @@ mod tests {
         );
 
         assert_ne!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             0,
             "pins are ignored, so the pinned white rook still defends the bishop"
         );
@@ -751,7 +782,7 @@ mod tests {
         );
 
         assert_ne!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             0,
             "The black queen should not take the bishop, because the rook is not pinned to the king in AllPiecesCaptured."
         );
@@ -772,7 +803,7 @@ mod tests {
 
         let b = game.get_piece_value(PieceType::Bishop, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             b,
             "The black queen should not take the bishop because the pinned white bishop can recapture the black queen, \
             as it is in the same direction as the pin."
@@ -795,10 +826,43 @@ mod tests {
         let r = game.get_piece_value(PieceType::Rook, PlayerColor::White);
         let p = game.get_piece_value(PieceType::Pawn, PlayerColor::White);
         assert_eq!(
-            static_exchange_eval_impl(&game, &m),
+            static_exchange_eval_impl(&game, &m, i32::MIN),
             p - r,
             "King may not recapture into a defended square; rook is lost for a pawn"
         );
         assert!(!see_ge(&game, &m, 0));
+    }
+
+    /// Stopping early must never change which side of the threshold an exchange lands on.
+    #[test]
+    fn test_see_early_stop_agrees_with_the_full_exchange() {
+        use crate::Variant::*;
+        let (mut rng, mut stopped) = (1u64, 0);
+        for v in [Classical, CoaIP, CoaIPNO, Space, Palace, Knightline] {
+            let mut g = create_test_game_from_icn(v.starting_icn());
+            for _ in 0..80 {
+                let moves = g.get_pseudo_legal_moves();
+                for m in &moves {
+                    let full = static_exchange_eval_impl(&g, m, i32::MIN);
+                    for t in [-700, -205, -75, -18, 0, 1, 150, 600] {
+                        let quick = static_exchange_eval_impl(&g, m, t);
+                        assert_eq!(quick >= t, full >= t, "{v:?} {m:?} {t}: {quick} {full}");
+                        assert!(quick >= full, "not an upper bound");
+                        stopped += i32::from(quick != full);
+                    }
+                }
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let Some(m) = moves.get((rng >> 33) as usize % moves.len().max(1)) else {
+                    break;
+                };
+                let undo = g.make_move(m);
+                if g.is_move_illegal() {
+                    g.undo_move(m, undo);
+                }
+            }
+        }
+        assert!(stopped > 1000);
     }
 }

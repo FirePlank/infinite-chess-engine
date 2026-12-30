@@ -392,7 +392,7 @@ fn material_risk(game: &mut GameState, mv: &Move, far_sight: i32) -> i32 {
                 .is_some_and(|p| !p.piece_type().is_royal())
         })
         .map(|c| {
-            let see = see::static_exchange_eval_impl(game, c);
+            let see = see::static_exchange_eval_impl(game, c, i32::MIN);
             if is_far_move(c) && !(evading && c.to == mv.to) {
                 see * far_sight / 100
             } else {

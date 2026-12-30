@@ -14,6 +14,18 @@ Releases up to and including `v1.3.0` were numbered manually, matching the histo
 
 The accumulator sums each commit's own SPRT-reported Elo, scaled across the 17 site variants. Those figures are *nominal*: per-commit SPRT results are measured against different baselines and don't add up to an A/B measurement, so they consistently overstate the real gain. The bold Elo line under each release is instead the accumulator rescaled against a directly measured head-to-head match between the two releases, so consecutive entries add up to what an actual game would show. The releases from `v8.1.0` to `v8.4.0` have not been played head to head, so they have no such line: each figure there is that change's own match against the version just before it, and the figures don't add up.
 
+## v9.2.0 (2026-12-30)
+[compare to v9.1.0](https://github.com/FirePlank/infinite-chess-engine/compare/v9.1.0...v9.2.0)
+
+**It is about 61 Elo better than v9.1.0.**
+
+### Changed
+- The evaluation is the board NNUE alone, without the hand-written score, 27% more positions per second (+14.8 +/- 6.6)
+- The NNUE is trained to copy four more nets (+7.6 +/- 5.4), then also transformer teachers (+1.7 +/- 5.3, +2.1 +/- 5.2, +7.7 +/- 5.3), then for longer (+0.6 +/- 5.3)
+- The NNUE is trained further on the positions it judged worst (+6.7 +/- 5.0, +2.9 +/- 5.1)
+- Search settings are tuned twice more (+5.2 +/- 5.0, +4.1 +/- 5.1)
+- Gathering the NNUE's inputs, sorting pawns and calculating exchanges are faster, about 7% together
+
 ## v9.1.0 (2026-12-28)
 [compare to v9.0.0](https://github.com/FirePlank/infinite-chess-engine/compare/v9.0.0...v9.1.0)
 
