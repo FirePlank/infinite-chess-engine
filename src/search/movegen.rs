@@ -632,11 +632,11 @@ impl StagedMoveGen {
     /// Score capture: 10 * VictimValue - AttackerValue + CaptureHistory + StatScore
     fn score_capture(game: &GameState, searcher: &Searcher, m: &Move) -> i32 {
         if let Some(target) = game.board.get_piece(m.to.x, m.to.y) {
-            let victim_val = game.exchange_value(target.piece_type(), target.color());
-            let attacker_val = game.exchange_value(m.piece.piece_type(), m.piece.color());
+            let victim_val = game.get_piece_value(target.piece_type(), target.color());
+            let attacker_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
             // Include promotion gain so capture-promotions sort by their true value.
             let promo_gain = m.promotion.map_or(0, |pt| {
-                game.exchange_value(pt, m.piece.color()) - attacker_val
+                game.get_piece_value(pt, m.piece.color()) - attacker_val
             });
 
             let pt_idx = m.piece.piece_type() as usize;
@@ -653,12 +653,12 @@ impl StagedMoveGen {
             let history_score =
                 searcher.history[crate::search::hist_color(m.piece.color())][pt_idx][hist_idx];
 
-            crate::search::params::t_mvv() * (victim_val + promo_gain) - attacker_val + (cap_hist / 8) + (history_score / 8)
+            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / 8) + (history_score / 8)
         } else if game.is_en_passant(m) {
             // The victim sits beside m.to, not on it, so the branch above scores a
             // real pawn capture as 0 and sorts it below every other capture.
-            let attacker_val = game.exchange_value(PieceType::Pawn, m.piece.color());
-            let victim_val = game.exchange_value(PieceType::Pawn, m.piece.color().opponent());
+            let attacker_val = game.get_piece_value(PieceType::Pawn, m.piece.color());
+            let victim_val = game.get_piece_value(PieceType::Pawn, m.piece.color().opponent());
             let pt_idx = m.piece.piece_type() as usize;
             let cap_hist = searcher
                 .capture_history
@@ -666,16 +666,16 @@ impl StagedMoveGen {
                 .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
                 .copied()
                 .unwrap_or(0);
-            crate::search::params::t_mvv() * victim_val - attacker_val + (cap_hist / 8)
+            10 * victim_val - attacker_val + (cap_hist / 8)
         } else if let Some(pt) = m.promotion {
             // A quiet promotion has no victim, so the branch above never sees it
             // and it sorted at 0, below every capture; price it by what it wins.
-            let attacker_val = game.exchange_value(m.piece.piece_type(), m.piece.color());
-            let promo_gain = game.exchange_value(pt, m.piece.color()) - attacker_val;
+            let attacker_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
+            let promo_gain = game.get_piece_value(pt, m.piece.color()) - attacker_val;
             let hist_idx = hash_move_dest(m);
             let history_score = searcher.history[crate::search::hist_color(m.piece.color())]
                 [m.piece.piece_type() as usize][hist_idx];
-            crate::search::params::t_mvv() * promo_gain - attacker_val + (history_score / 8)
+            10 * promo_gain - attacker_val + (history_score / 8)
         } else {
             0
         }
@@ -773,11 +773,11 @@ impl StagedMoveGen {
 
         // Moving an attacked piece away saves material, so order it early or LMR and
         // LMP bury the defensive resource.
-        let mover_val = game.exchange_value(m.piece.piece_type(), m.piece.color());
+        let mover_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
         if mover_val >= 250
             && self.square_attacked_memo(game, &m.from, &self.memo_from, m.piece.color())
         {
-            score += (mover_val * crate::search::params::t_rescue()).min(60000);
+            score += (mover_val * 45).min(60000);
         }
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and
@@ -788,7 +788,7 @@ impl StagedMoveGen {
                 .promotion
                 .map(|pt| crate::board::Piece::new(pt, m.piece.color()))
                 .unwrap_or(m.piece);
-            let value_of = |pt: PieceType, c: PlayerColor| game.exchange_value(pt, c);
+            let value_of = |pt: PieceType, c: PlayerColor| game.get_piece_value(pt, c);
             let (best_vv, best_sq) = match crate::moves::best_capture_victim(
                 &game.board,
                 &mover,
@@ -824,7 +824,7 @@ impl StagedMoveGen {
                             && vic.color() != PlayerColor::Neutral
                             && !vic.piece_type().is_uncapturable()
                         {
-                            let vv = game.exchange_value(vic.piece_type(), vic.color());
+                            let vv = game.get_piece_value(vic.piece_type(), vic.color());
                             if vv > bv {
                                 bv = vv;
                                 bs = Some(c.to);
@@ -839,9 +839,9 @@ impl StagedMoveGen {
                 let weight = if let Some(sq) = best_sq
                     && !self.square_attacked_memo(game, &sq, &self.memo_victim, m.piece.color())
                 {
-                    crate::search::params::t_thr() + 5
+                    23
                 } else {
-                    crate::search::params::t_thr()
+                    18
                 };
                 score += (best_vv * weight).min(36000);
             }
@@ -888,7 +888,7 @@ impl StagedMoveGen {
             let captured_val = game
                 .board
                 .get_piece(m.to.x, m.to.y)
-                .map(|p| game.exchange_value(p.piece_type(), p.color()))
+                .map(|p| game.get_piece_value(p.piece_type(), p.color()))
                 .unwrap_or(0);
             (captured_val + (1 << 28), None)
         } else {

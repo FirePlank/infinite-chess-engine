@@ -651,33 +651,6 @@ impl GameState {
         }
     }
 
-    /// What the search takes a piece to be worth in an exchange.
-    #[inline]
-    pub fn exchange_value(&self, pt: PieceType, color: PlayerColor) -> i32 {
-        use crate::search::params as p;
-        if self.eval_kind != crate::evaluation::eval_kind::EvalKind::Generic {
-            return self.get_piece_value(pt, color);
-        }
-        match pt {
-            PieceType::Pawn => p::t_v_pawn(),
-            PieceType::Knight => p::t_v_knight(),
-            PieceType::Bishop => p::t_v_bishop(),
-            PieceType::Rook => p::t_v_rook(),
-            PieceType::Queen => p::t_v_queen(),
-            PieceType::Guard => p::t_v_guard(),
-            PieceType::Archbishop => p::t_v_arch(),
-            PieceType::Chancellor => p::t_v_chanc(),
-            PieceType::Hawk => p::t_v_hawk(),
-            PieceType::Rose => p::t_v_rose(),
-            PieceType::Knightrider => p::t_v_rider(),
-            PieceType::Huygen => p::t_v_huygen(),
-            PieceType::Camel | PieceType::Giraffe | PieceType::Zebra => {
-                self.get_piece_value(pt, color) * p::t_v_leap() / 100
-            }
-            _ => self.get_piece_value(pt, color),
-        }
-    }
-
     /// Recompute piece counts, rebuild piece lists, and find king positions from the board
     pub fn recompute_piece_counts(&mut self) {
         let mut white: u16 = 0;

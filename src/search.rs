@@ -3,7 +3,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_corr_lm, t_cut, t_optim, t_sing, t_tempo,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1895,12 +1894,12 @@ impl Searcher {
                 + opp_corr * 14
                 + minor_corr * 20
                 + mat_corr * 22
-                + lastmove_corr * t_corr_lm())
+                + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
 
         // Having the move is worth a little more than the net says.
-        let corrected = raw_eval + total_correction + t_tempo() + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction + 3 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -2385,7 +2384,7 @@ fn search_with_searcher(
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
             let lead = searcher.prev_score.clamp(-2000, 2000);
-            let lean = t_optim() * lead / (lead.abs() + 200);
+            let lean = 26 * lead / (lead.abs() + 200);
             searcher.optimism = if game.turn == PlayerColor::White {
                 [-lean, lean]
             } else {
@@ -5238,7 +5237,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }) {
             // Singular extension margin with TT Move History adjustment.
             let tt_history_adj = searcher.tt_move_history / 150;
-            let singular_beta = tt_s_base - (depth as i32) * t_sing() + tt_history_adj;
+            let singular_beta = tt_s_base - (depth as i32) * 5 + tt_history_adj;
 
             // Undo the TT move so we can search from the current position
             game.undo_move(&m, undo);
@@ -5405,7 +5404,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += t_cut();
+                    reduction += 1550;
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).

@@ -46,11 +46,11 @@ pub fn score_move(
         .or(ep_victim);
 
     if let Some((victim_type, victim_color)) = victim {
-        let victim_val = game.exchange_value(victim_type, victim_color);
-        let attacker_val = game.exchange_value(m.piece.piece_type(), m.piece.color());
+        let victim_val = game.get_piece_value(victim_type, victim_color);
+        let attacker_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
         // Include promotion gain so capture-promotions sort by their true value.
         let promo_gain = m.promotion.map_or(0, |pt| {
-            game.exchange_value(pt, m.piece.color()) - attacker_val
+            game.get_piece_value(pt, m.piece.color()) - attacker_val
         });
         let mvv_lva = (victim_val + promo_gain) * 10 - attacker_val;
 
@@ -136,8 +136,8 @@ pub fn score_move(
             // A quiet promotion keeps every quiet signal above; the material it wins
             // is added on top so it still outranks ordinary quiets.
             if let Some(promo) = m.promotion {
-                let attacker_val = game.exchange_value(m.piece.piece_type(), m.piece.color());
-                score += 10 * (game.exchange_value(promo, m.piece.color()) - attacker_val);
+                let attacker_val = game.get_piece_value(m.piece.piece_type(), m.piece.color());
+                score += 10 * (game.get_piece_value(promo, m.piece.color()) - attacker_val);
             }
         }
     }
@@ -204,26 +204,26 @@ pub fn sort_moves_root(
 #[inline]
 fn capture_sort_key(searcher: &Searcher, game: &GameState, m: &Move) -> i32 {
     let attacker_color = m.piece.color();
-    let attacker_val = game.exchange_value(m.piece.piece_type(), attacker_color);
+    let attacker_val = game.get_piece_value(m.piece.piece_type(), attacker_color);
     let (victim_val, victim_type) = match game.board.get_piece(m.to.x, m.to.y) {
         Some(t) => (
-            game.exchange_value(t.piece_type(), t.color()),
+            game.get_piece_value(t.piece_type(), t.color()),
             t.piece_type(),
         ),
         // En passant's victim sits beside the target square, not on it, so the
         // lookup above scored a real pawn capture as a victimless move.
         None if game.is_en_passant(m) => (
-            game.exchange_value(PieceType::Pawn, attacker_color.opponent()),
+            game.get_piece_value(PieceType::Pawn, attacker_color.opponent()),
             PieceType::Pawn,
         ),
         None => (0, PieceType::Pawn),
     };
     let promo_gain = m.promotion.map_or(0, |pt| {
-        game.exchange_value(pt, attacker_color) - attacker_val
+        game.get_piece_value(pt, attacker_color) - attacker_val
     });
     let cap_hist = searcher.capture_history[m.piece.piece_type() as usize]
         [crate::search::capto(victim_type as usize, &m.to)];
-    crate::search::params::t_mvv() * (victim_val + promo_gain) - attacker_val + (cap_hist / 8)
+    (victim_val + promo_gain) * 10 - attacker_val + (cap_hist / 8)
 }
 
 /// Fast capture sorting using MVV-LVA + promotion value (no SEE for qsearch).
