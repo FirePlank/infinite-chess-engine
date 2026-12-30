@@ -1,7 +1,7 @@
 {
-  "name": "fact20a",
-  "old": "f9ff7595",
-  "games": 20000,
+  "name": "732_hunt",
+  "old": "f3e426b1",
+  "games": 6000,
   "shards": 38,
   "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
   "tc": "10+0.1",
