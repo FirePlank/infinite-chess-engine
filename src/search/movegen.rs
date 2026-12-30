@@ -3,7 +3,7 @@
 //! cutoff before later stages generate anything.
 
 use super::params::{DEFAULT_SORT_QUIET, sort_countermove, sort_killer1, sort_killer2};
-use super::{PAWN_HISTORY_MASK, Searcher, hash_coord_16, hash_move_dest};
+use super::{Searcher, hash_coord_16, hash_move_dest};
 use crate::board::{PieceType, PlayerColor};
 use crate::game::GameState;
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures, get_quiet_moves_into};
@@ -753,7 +753,7 @@ impl StagedMoveGen {
         }
 
         // Pawn history: pawnHistory[pawn_hash % SIZE][piece][to]
-        let ph_idx = (game.pawn_hash & PAWN_HISTORY_MASK) as usize;
+        let ph_idx = searcher.pawn_row(game);
         score += searcher.pawn_hist(ph_idx, pt_idx, idx) * 4 / 3;
 
         // Continuation history - Optimized using pre-calculated indices
@@ -793,7 +793,7 @@ impl StagedMoveGen {
             && !m.piece.piece_type().is_royal()
             && let Some(king) = game.enemy_king_pos()
         {
-            score += (quarter_doublings(&m.from, king) - quarter_doublings(&m.to, king)) * 3750;
+            score += (quarter_doublings(&m.from, king) - quarter_doublings(&m.to, king)) * crate::search::params::t_o_king();
         }
 
         // A quiet attacking an enemy piece is about twice as likely to be played, and

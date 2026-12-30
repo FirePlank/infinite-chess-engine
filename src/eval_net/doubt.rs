@@ -39,6 +39,8 @@ static HEAD: Lazy<Head> = Lazy::new(|| {
 thread_local! {
     /// What the last evaluation on this thread said.
     static LAST: Cell<u8> = const { Cell::new(USUAL) };
+    /// How the net saw that position: see `keys`.
+    static KEYS: Cell<(u16, u16, u16)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// Factors of the levels in 1/1024: 0.15 apart on a log scale, level 7 the usual room.
@@ -56,6 +58,7 @@ pub fn scale(d: u8) -> (i32, i32) {
 #[inline]
 pub fn reset() {
     LAST.set(USUAL);
+    KEYS.set((0, 0, 0));
 }
 
 #[inline]
@@ -63,8 +66,37 @@ pub fn last() -> u8 {
     LAST.get()
 }
 
+/// 14 bits each from the last hidden layer: which units are above their bar in either of two
+/// rows; 10 bits from the three strongest. All 0 when the net was not asked.
+#[inline]
+pub fn keys() -> (u16, u16, u16) {
+    KEYS.get()
+}
+
+const BARS: [[i16; 32]; 2] = [
+    [25, 70, 25, 115, 55, 55, 55, 115, 115, 70, 70, 55, 55, 55, 10, 90, 55, 10, 55, 90, 90, 70, 70, 40, 90, 55, 70, 25, 55, 10, 70, 70],
+    [10, 90, 40, 90, 90, 70, 10, 25, 40, 90, 25, 90, 70, 25, 90, 70, 70, 90, 70, 70, 10, 55, 40, 115, 115, 70, 115, 70, 90, 55, 55, 10],
+];
+
+fn note_keys(acts: &[i16; ACTS]) {
+    const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+    let u: &[i16; 32] = acts[32..].try_into().unwrap();
+    let bits = |b: &[i16; 32]| u.iter().zip(b).enumerate().fold(0u32, |k, (i, (&a, &t))| k | u32::from(a > t) << i);
+    let mut top = 0u64;
+    let mut left = *u;
+    for _ in 0..3 {
+        let m = left.iter().copied().max().unwrap_or(0);
+        let i = left.iter().position(|&a| a == m).unwrap_or(0);
+        left[i] = -1;
+        top |= 1 << i;
+    }
+    let h = |k: u64, n: u32| ((k.wrapping_add(1)).wrapping_mul(MIX) >> (64 - n)) as u16;
+    KEYS.set((h(u64::from(bits(&BARS[0])), 14).max(1), h(u64::from(bits(&BARS[1])), 14).max(1), h(top, 10).max(1)));
+}
+
 /// Notes the doubt about score `v` of a position with `men` on the board.
 pub fn note(acts: &[i16; ACTS], v: i32, men: i32) {
+    note_keys(acts);
     let h = &*HEAD;
     let mut x = [0f32; INPUTS];
     for (o, &a) in x.iter_mut().zip(acts) {
