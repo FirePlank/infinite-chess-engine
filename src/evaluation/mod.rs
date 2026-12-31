@@ -176,7 +176,7 @@ fn apply_rule50_damping(game: &GameState, raw_eval: i32, mop_up_active: bool) ->
             } else {
                 raw_eval
             };
-            raw_eval - (dampable * clock) / divisor
+            raw_eval - (dampable as i64 * (clock * crate::search::params::t_r50()) as i64 / (divisor * 100) as i64) as i32
         }
         _ => raw_eval,
     }

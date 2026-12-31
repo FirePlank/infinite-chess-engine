@@ -589,7 +589,7 @@ impl Nnue {
     #[inline]
     pub fn score(&self, game: &GameState, fc: &FeatureCollector, dense: &[i16]) -> Option<i32> {
         let v = self.evaluate_dense(game, Some(fc), dense)?;
-        Some(v * (752 + 3 * men(game)) / 800)
+        Some((v as i64 * ((1648 + crate::search::params::t_pieces() * (men(game) - 24)) * crate::search::params::t_scale()) as i64 / 160_000) as i32)
     }
 
     /// The side-to-move score `hce` blended with this net's, or `hce` when it has none.
