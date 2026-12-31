@@ -2,7 +2,6 @@
 //! contract in `evalnet/export_eval_net.py`: any change here needs the same change
 //! there, verified by its integer-simulation check.
 
-use super::doubt::ACTS;
 #[cfg(test)]
 use super::features::NUM_FEATURES;
 use super::variant_features::MAX_VARIANT_FEATURES;
@@ -409,17 +408,11 @@ unsafe fn split_layer_avx2(
 
 /// `forward` with the accumulator activations as bytes and layer 1 pre-split. Needs AVX2.
 #[cfg(target_arch = "x86_64")]
-pub fn forward_split(
-    net: &EvalNetWeights,
-    l: &SplitLayer,
-    x: &[i16],
-    acc_in: &[u8],
-    acts: Option<&mut [i16; ACTS]>,
-) -> i32 {
+pub fn forward_split(net: &EvalNetWeights, l: &SplitLayer, x: &[i16], acc_in: &[u8]) -> i32 {
     debug_assert!(has_avx2());
     let mut h1 = [0i16; MAX_H];
     unsafe { split_layer_avx2(l, &net.l1_b, x, acc_in, net.s1, &mut h1[..net.h1]) };
-    forward_from_h1(net, &h1, true, acts)
+    forward_from_h1(net, &h1, true)
 }
 
 /// Input buffer wide enough for every layout (the NNUE head's is widest), padded to the
@@ -436,11 +429,6 @@ pub const NUM_FEATURES_PAD: usize = super::weights::pad32({
 /// Raw net output in centipawns (White-ahead), before the residual cap. `x` holds at
 /// least the net's `n_in` inputs.
 pub fn forward(net: &EvalNetWeights, x: &[i16]) -> i32 {
-    forward_acts(net, x, None)
-}
-
-/// `forward`, also handing out the activations of the hidden layers.
-pub fn forward_acts(net: &EvalNetWeights, x: &[i16], acts: Option<&mut [i16; ACTS]>) -> i32 {
     debug_assert!(net.h1 <= MAX_H && net.h2 <= MAX_H);
     debug_assert!(net.n_in <= x.len() && net.stride1 <= NUM_FEATURES_PAD);
 
@@ -461,17 +449,12 @@ pub fn forward_acts(net: &EvalNetWeights, x: &[i16], acts: Option<&mut [i16; ACT
         avx2,
     );
 
-    forward_from_h1(net, &h1, avx2, acts)
+    forward_from_h1(net, &h1, avx2)
 }
 
 /// Layers 2 and 3 over the layer-1 activations.
 #[inline(always)]
-fn forward_from_h1(
-    net: &EvalNetWeights,
-    h1: &[i16; MAX_H],
-    avx2: bool,
-    acts: Option<&mut [i16; ACTS]>,
-) -> i32 {
+fn forward_from_h1(net: &EvalNetWeights, h1: &[i16; MAX_H], avx2: bool) -> i32 {
     let mut h2 = [0i16; MAX_H];
     #[cfg(target_arch = "x86_64")]
     if avx2 && net.h2.is_multiple_of(8) && net.stride2.is_multiple_of(32) {
@@ -506,12 +489,6 @@ fn forward_from_h1(
         &mut h2[..net.h2],
         avx2,
     );
-
-    if let Some(acts) = acts {
-        let (a, b) = acts.split_at_mut(ACTS / 2);
-        a.copy_from_slice(&h1[..ACTS / 2]);
-        b.copy_from_slice(&h2[..ACTS / 2]);
-    }
 
     let raw = net.l3_b + dot_i16(net.l3_w.as_slice(), &h2, super::weights::pad32(net.h2));
     (raw as f32 * net.out_scale) as i32

@@ -218,37 +218,6 @@ fn variant_eval(game: &GameState) -> i32 {
     crate::eval_net::variant_blend(game, layout, &f, score + if black { -r } else { r })
 }
 
-/// The net's score is nearly flat once a side is winning, which leaves that side without
-/// a direction. Far ahead, it is worth something to have pieces near the enemy king.
-fn king_hunt(game: &GameState, eval: i32) -> i32 {
-    const FROM: i32 = 1700;
-    const FULL: i32 = 600;
-    const RANGE: i64 = 12;
-    const STEP: i32 = 12;
-    let ahead = (eval.abs() - FROM).min(FULL);
-    if ahead <= 0 {
-        return 0;
-    }
-    let white = (eval > 0) == (game.turn == PlayerColor::White);
-    let (pieces, king) = if white {
-        (&game.white_pieces, game.black_royals.first())
-    } else {
-        (&game.black_pieces, game.white_royals.first())
-    };
-    let Some(king) = king else { return 0 };
-    let pawn = |x, y| {
-        let piece = game.board.get_piece(x, y);
-        piece.is_some_and(|p| p.piece_type() == crate::board::PieceType::Pawn)
-    };
-    let near: i64 = pieces
-        .iter()
-        .map(|&(x, y)| (x, y, RANGE - (king.x - x).abs().max((king.y - y).abs())))
-        .filter(|&(x, y, near)| near > 0 && !pawn(x, y))
-        .map(|(_, _, near)| near)
-        .sum();
-    eval.signum() * near as i32 * STEP * ahead / FULL
-}
-
 /// Main evaluation entry point.
 #[inline]
 pub fn evaluate(game: &GameState) -> i32 {
@@ -257,10 +226,7 @@ pub fn evaluate(game: &GameState) -> i32 {
     }
     let raw_eval = match game.eval_kind {
         EvalKind::Chess | EvalKind::Obstocean | EvalKind::PawnHorde => variant_eval(game),
-        EvalKind::Generic => {
-            let v = base::evaluate(game);
-            v + king_hunt(game, v)
-        }
+        EvalKind::Generic => base::evaluate(game),
     };
     let mop_up = compute_mop_up_term(game);
 
