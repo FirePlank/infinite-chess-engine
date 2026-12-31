@@ -4,7 +4,6 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
-    t_corr_lm, t_corr_lmr, t_corr_mat, t_corr_min, t_corr_np, t_corr_opp, t_cut, t_dbl, t_deeper, t_futa, t_futd, t_futn, t_gap, t_hdiv, t_hind, t_lmp, t_lmr, t_noimp, t_noimpq, t_optim, t_sing, t_tempo,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1927,11 +1926,11 @@ impl Searcher {
             let opp_corr =
                 -self.nonpawn_corrhist[1 - color_idx][(opp_hash & CORRHIST_MASK) as usize];
 
-            (nonpawn_corr * crate::search::params::t_corr_np()
-                + opp_corr * crate::search::params::t_corr_opp()
-                + minor_corr * crate::search::params::t_corr_min()
-                + mat_corr * crate::search::params::t_corr_mat()
-                + lastmove_corr * crate::search::params::t_corr_lm())
+            (nonpawn_corr * 25
+                + opp_corr * 14
+                + minor_corr * 20
+                + mat_corr * 22
+                + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
 
@@ -1940,7 +1939,7 @@ impl Searcher {
         let total_correction = by_room(total_correction, (below + above) / 2);
 
         // Having the move is worth a little more than the net says.
-        let corrected = raw_eval + total_correction + crate::search::params::t_tempo() + self.optimism[color_idx & 1];
+        let corrected = raw_eval + total_correction + 1 + self.optimism[color_idx & 1];
         corrected.clamp(-MATE_SCORE + 1, MATE_SCORE - 1)
     }
 
@@ -2425,7 +2424,7 @@ fn search_with_searcher(
             negamax_root(searcher, game, depth, -INFINITY, INFINITY, &mut legal_moves)
         } else {
             let lead = searcher.prev_score.clamp(-2000, 2000);
-            let lean = crate::search::params::t_optim() * lead / (lead.abs() + 200);
+            let lean = 22 * lead / (lead.abs() + 200);
             searcher.optimism = if game.turn == PlayerColor::White {
                 [-lean, lean]
             } else {
@@ -4600,7 +4599,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     // Hindsight depth adjustment based on prior search behavior
     if !in_check && ply > 0 {
         let prev_eval = searcher.eval_stack[ply - 1];
-        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > crate::search::params::t_hind() {
+        if prior_reduction >= 2 && depth >= 2 && static_eval + prev_eval > 173 {
             depth = depth.saturating_sub(1);
         }
         // A reduced move that gains more than its siblings did gets a ply back.
@@ -5092,7 +5091,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // tactic IS a quiet pawn-takes-obstacle, so pruning sooner discards it.
             let mut lmp_count = lmp_base() + depth * depth * lmp_depth_mult();
             if !improving {
-                lmp_count = lmp_count * crate::search::params::t_noimpq() as usize / 100;
+                lmp_count = lmp_count * 21 / 50;
             }
             if world_size <= LMP_BOUNDED_WORLD
                 && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
@@ -5101,13 +5100,13 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             } else {
                 // Open planes: short slider rays list every square, so the lists hold more
                 // real moves; Obstocean: its breakouts are quiet moves. Both search more.
-                lmp_count = lmp_count * crate::search::params::t_lmp() as usize / 100;
+                lmp_count = lmp_count * 3 / 2;
             }
             // More of them where the static evaluation may be well short of the truth.
             let mut quiets = by_room(lmp_count as i32, room_above);
             // A quiet hardly ever makes up for a static evaluation well short of alpha.
             if !in_check && static_eval < alpha - 75 {
-                quiets = quiets * crate::search::params::t_gap() / 100;
+                quiets = quiets * 11 / 20;
             }
             lmp_count = quiets.max(1) as usize;
 
@@ -5189,18 +5188,18 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // Quiet futility: skip moves that can't raise alpha
                 if !in_check && adj_lmr_depth < 13 && !is_obstocean_breakout {
-                    let no_best = if best_move.is_none() { crate::search::params::t_futn() } else { 0 };
+                    let no_best = if best_move.is_none() { 155 } else { 0 };
                     // Obstocean wants more quiets searched (its LMP count is larger too).
                     let per_depth =
                         if game.eval_kind == crate::evaluation::eval_kind::EvalKind::Obstocean {
                             160
                         } else {
-                            crate::search::params::t_futd()
+                            108
                         };
-                    let futility_value = static_eval + crate::search::params::t_futa() + no_best + per_depth * adj_lmr_depth;
+                    let futility_value = static_eval + 40 + no_best + per_depth * adj_lmr_depth;
                     // Hopeless even with two plies of history credit: the later quiets
                     // are ordered worse and searched shallower, so stop generating them.
-                    if static_eval + crate::search::params::t_futa() + no_best + crate::search::params::t_futd() * (lmr_depth + 2) <= alpha {
+                    if static_eval + 40 + no_best + 108 * (lmr_depth + 2) <= alpha {
                         movegen.skip_quiet_moves();
                     }
                     if futility_value <= alpha {
@@ -5313,7 +5312,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
         }) {
             // Singular extension margin with TT Move History adjustment.
             let tt_history_adj = searcher.tt_move_history / 150;
-            let singular_beta = tt_s_base - (depth as i32) * crate::search::params::t_sing() + tt_history_adj;
+            let singular_beta = tt_s_base - (depth as i32) * 5 + tt_history_adj;
 
             // Undo the TT move so we can search from the current position
             game.undo_move(&m, undo);
@@ -5366,8 +5365,8 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
             if se_value < singular_beta {
                 // TT move is singular - calculate extension level
-                let double_margin = (depth as i32) * crate::search::params::t_dbl() - (tt_capture as i32 * 5);
-                let triple_margin = (depth as i32) * (crate::search::params::t_dbl() + 1) - (tt_capture as i32 * 10);
+                let double_margin = (depth as i32) * 4 - (tt_capture as i32 * 5);
+                let triple_margin = (depth as i32) * 5 - (tt_capture as i32 * 10);
 
                 extension = 1;
                 if se_value < singular_beta - double_margin {
@@ -5464,11 +5463,11 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             {
                 // In 1/1024 ply until the clamp below; the offset makes up for the terms no
                 // longer rounding down one by one.
-                reduction = get_lmr_fine(depth, legal_moves) + crate::search::params::t_lmr();
+                reduction = get_lmr_fine(depth, legal_moves) - 400;
 
                 // Reduce more when position is not improving
                 if !improving {
-                    reduction += crate::search::params::t_noimp();
+                    reduction += 1024;
                 }
 
                 // A capturing TT move means these quiets are competing against a
@@ -5480,7 +5479,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A cut node is expected to fail high on an early move, so the moves
                 // after it are far likelier to be refutations than real candidates.
                 if cut_node {
-                    reduction += crate::search::params::t_cut();
+                    reduction += 1550;
                 }
 
                 // Obstocean's breakouts are quiet moves (it also gets a larger LMP count).
@@ -5508,12 +5507,12 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         }
                     }
                 }
-                reduction -= (hist_score + pawn_score) * 1024 / crate::search::params::t_hdiv() + cont_score / 6;
+                reduction -= (hist_score + pawn_score) * 1024 / 5800 + cont_score / 6;
 
                 // Correction history adjustment: the correction alone, without the
                 // smoothing and noise terms static_eval also carries.
                 let correction = (corrected_eval - raw_eval) * CORRHIST_GRAIN;
-                reduction -= (correction.abs() / crate::search::params::t_corr_lmr()).min(2048);
+                reduction -= (correction.abs() / 13).min(2048);
 
                 // Shuffle penalty
                 if searcher.is_shuffling(game, &m, ply, is_capture) {
@@ -5651,7 +5650,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // If reduced search returned good value, search deeper
                 // If it returned bad value, search shallower
                 let do_deeper_search =
-                    (search_depth as i32) < base_depth && s > (best_score + crate::search::params::t_deeper() + 2 * base_depth);
+                    (search_depth as i32) < base_depth && s > (best_score + 43 + 2 * base_depth);
                 let do_shallower_search = s < best_score + 13;
                 let adjusted_depth =
                     (base_depth + (do_deeper_search as i32) - (do_shallower_search as i32))
