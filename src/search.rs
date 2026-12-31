@@ -1929,7 +1929,7 @@ impl Searcher {
             (nonpawn_corr * 25
                 + opp_corr * 14
                 + minor_corr * 20
-                + mat_corr * 22
+                + mat_corr * 19
                 + lastmove_corr * 28)
                 / (CORRHIST_GRAIN * 87)
         };
@@ -5091,7 +5091,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // tactic IS a quiet pawn-takes-obstacle, so pruning sooner discards it.
             let mut lmp_count = lmp_base() + depth * depth * lmp_depth_mult();
             if !improving {
-                lmp_count = lmp_count * 21 / 50;
+                lmp_count /= 2;
             }
             if world_size <= LMP_BOUNDED_WORLD
                 && game.eval_kind != crate::evaluation::eval_kind::EvalKind::Obstocean
@@ -5467,7 +5467,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
 
                 // Reduce more when position is not improving
                 if !improving {
-                    reduction += 1024;
+                    reduction += 880;
                 }
 
                 // A capturing TT move means these quiets are competing against a
@@ -5507,7 +5507,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                         }
                     }
                 }
-                reduction -= (hist_score + pawn_score) * 1024 / 5800 + cont_score / 6;
+                reduction -= (hist_score + pawn_score) * 1024 / 6200 + cont_score / 6;
 
                 // Correction history adjustment: the correction alone, without the
                 // smoothing and noise terms static_eval also carries.
