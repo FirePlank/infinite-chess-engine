@@ -214,6 +214,18 @@ pub fn set_node_limit(nodes: u64) {
     NODE_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
 }
 
+thread_local! {
+    /// This thread's own node budget while not 0.
+    pub static OWN_NODE_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn node_limit() -> u64 {
+    match OWN_NODE_LIMIT.get() {
+        0 => NODE_LIMIT.load(std::sync::atomic::Ordering::Relaxed),
+        n => n,
+    }
+}
+
 /// Per-thread node counter for aggregated NPS. Each slot is cache-line aligned so
 /// threads publishing their own counts never bounce a shared line.
 #[cfg(feature = "multithreading")]
@@ -1764,17 +1776,17 @@ impl Searcher {
             self.hot.stopped = true;
             return true;
         }
+        #[cfg(feature = "data_gen")]
+        if self.hot.nodes & 31 == 0 && self.hot.nodes >= node_limit() {
+            self.hot.stopped = true;
+            return true;
+        }
         // Detached helpers also retire once their epoch is superseded.
         if self.hot.nodes & 4095 == 0 {
             // Publish this thread's node count for thread-aggregated NPS.
             #[cfg(feature = "multithreading")]
             publish_thread_nodes(self.thread_id, self.hot.nodes);
 
-            #[cfg(feature = "data_gen")]
-            if self.hot.nodes >= NODE_LIMIT.load(std::sync::atomic::Ordering::Relaxed) {
-                self.hot.stopped = true;
-                return true;
-            }
             #[cfg(feature = "multithreading")]
             if self.helper_epoch != 0
                 && HELPER_EPOCH.load(std::sync::atomic::Ordering::Relaxed) != self.helper_epoch
@@ -1789,7 +1801,7 @@ impl Searcher {
         if self.hot.time_limit_ms == u128::MAX {
             #[cfg(not(feature = "data_gen"))] // data_gen already checks it above, for every search.
             if self.hot.nodes & 4095 == 0
-                && self.hot.nodes >= NODE_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+                && self.hot.nodes >= node_limit()
             {
                 self.hot.stopped = true;
                 return true;
@@ -5990,6 +6002,36 @@ fn skill_far_capture_score(
     }
 }
 
+/// Reservoir of positions quiescence evaluated (`export_eval_features --leaves`).
+#[derive(Default)]
+pub struct Leaves {
+    pub cap: usize,
+    pub seen: u64,
+    pub rng: u64,
+    pub got: Vec<GameState>,
+}
+thread_local! { pub static LEAVES: std::cell::RefCell<Leaves> = Default::default(); }
+
+fn note_leaf(game: &GameState) {
+    LEAVES.with_borrow_mut(|l| {
+        if l.cap == 0 {
+            return;
+        }
+        l.seen += 1;
+        l.rng ^= l.rng << 13;
+        l.rng ^= l.rng >> 7;
+        l.rng ^= l.rng << 17;
+        if l.got.len() < l.cap {
+            l.got.push(game.clone());
+        } else {
+            let k = (l.rng % l.seen) as usize;
+            if k < l.cap {
+                l.got[k] = game.clone();
+            }
+        }
+    });
+}
+
 fn quiescence(
     searcher: &mut Searcher,
     game: &mut GameState,
@@ -6115,6 +6157,7 @@ fn quiescence(
     if tactical_check {
         best_value = -INFINITY;
     } else {
+        note_leaf(game);
         // Calculate previous move index for correction history
         let prev_move_idx = if ply > 0 {
             let (from_hash, to_hash) = searcher.prev_move_stack[ply - 1];

@@ -62,6 +62,7 @@ static HASH_OUT: std::sync::OnceLock<Mutex<BufWriter<File>>> = std::sync::OnceLo
 static REL: std::sync::OnceLock<RelSink> = std::sync::OnceLock::new();
 /// `--nnue-out`: fixed records (`.rec`) and their sparse features (`.sp`), written together.
 type NnueSink = Mutex<(BufWriter<File>, BufWriter<File>, u64)>;
+static NO_LABEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NN: std::sync::OnceLock<NnueSink> = std::sync::OnceLock::new();
 
 /// One `--nnue-out` record: the Stage-A inputs (side to move first), the engine's pre-blend
@@ -127,6 +128,77 @@ fn write_nnue(
     g.2 += 1;
 }
 
+/// `--pieces`: 20-byte position records (`.ph`) and 8 bytes per piece (`.pp`), y up for the mover.
+static PC: std::sync::OnceLock<NnueSink> = std::sync::OnceLock::new();
+
+#[allow(clippy::too_many_arguments)]
+fn write_pieces(
+    pos: &GameState,
+    fc: &FeatureCollector,
+    stm_score: i32,
+    teacher_white: i32,
+    wdl_white: f32,
+    vid: u8,
+    game_id: u32,
+    ply: usize,
+) {
+    let Some(sink) = PC.get() else {
+        return;
+    };
+    let black = pos.turn == PlayerColor::Black;
+    let sign = if black { -1 } else { 1 };
+    let c16 = |v: i32| (v.clamp(-20000, 20000) as i16).to_le_bytes();
+    let king = pos
+        .board
+        .iter()
+        .find(|(_, _, p)| p.color() == pos.turn && p.piece_type().is_royal())
+        .map_or((4, 4), |(x, y, _)| (x, y));
+    let mut pieces = Vec::with_capacity(512);
+    let mut n = 0u8;
+    for (x, y, p) in pos.board.iter() {
+        if n == 255 {
+            break;
+        }
+        n += 1;
+        let who = if p.color() == PlayerColor::Neutral {
+            0
+        } else if p.color() == pos.turn {
+            32
+        } else {
+            64
+        };
+        pieces.push(p.piece_type() as u8 | who);
+        pieces.push(pos.special_rights.contains(&apeiron::board::Coordinate::new(x, y)) as u8);
+        let promo = if p.color() == PlayerColor::White {
+            pos.white_promo_rank_for(y) - y
+        } else {
+            y - pos.black_promo_rank_for(y)
+        };
+        for v in [x - king.0, sign as i64 * (y - king.1), promo] {
+            pieces.extend_from_slice(&(v.clamp(-30000, 30000) as i16).to_le_bytes());
+        }
+    }
+    let wdl = if black { 1.0 - wdl_white } else { wdl_white };
+    let mut rec = Vec::with_capacity(20);
+    rec.extend_from_slice(&game_id.to_le_bytes());
+    rec.extend_from_slice(&(ply.min(65535) as u16).to_le_bytes());
+    rec.extend_from_slice(&[vid, (wdl * 2.0).round() as u8]);
+    rec.extend_from_slice(&c16(sign * teacher_white));
+    rec.extend_from_slice(&c16(apeiron::evaluation::evaluate(pos)));
+    rec.extend_from_slice(&c16(
+        stm_score + sign * apeiron::eval_net::residual_white(pos, fc),
+    ));
+    rec.extend_from_slice(&c16(apeiron::eval_net::nnue::NNUE
+        .as_ref()
+        .and_then(|n| n.evaluate(pos, fc))
+        .unwrap_or(0)));
+    rec.extend_from_slice(&[n, pos.halfmove_clock.min(255) as u8, 0, 0]);
+    let mut g = sink.lock().unwrap();
+    g.0.write_all(&rec).unwrap();
+    g.1.write_all(&pieces).unwrap();
+    g.2 += 1;
+}
+
 /// The `--rel-out` output, filled from the same replay as the main one.
 struct RelSink {
     writer: Mutex<BufWriter<File>>,
@@ -147,6 +219,10 @@ struct Cfg<'a> {
     max_abs_cp: i32,
     quiet_tolerance: i32,
     perturb: usize,
+    leaves: usize,
+    leaf_nodes: u64,
+    screen: u64,
+    screen_min: f64,
     relabel_depth: usize,
     relabel_ms: u64,
     key_columns: usize,
@@ -238,6 +314,9 @@ struct Cli {
     /// Also write NNUE training records (`<path>.rec` + `<path>.sp`) for generic positions.
     #[arg(long)]
     nnue_out: Option<PathBuf>,
+    /// Write PREFIX.ph and PREFIX.pp: every kept position as a list of pieces.
+    #[arg(long)]
+    pieces: Option<PathBuf>,
     /// Stop after this many SPRT files (0 = all).
     #[arg(long, default_value_t = 0)]
     sprt_max_files: usize,
@@ -249,7 +328,7 @@ struct Cli {
     #[arg(long, default_value_t = 0.0)]
     sprt_from: f64,
     /// Write only the `--nnue-out` records; `--out` keeps just its header.
-    #[arg(long, requires = "nnue_out")]
+    #[arg(long)]
     nnue_only: bool,
     /// Fraction of eligible texel positions to keep.
     #[arg(long, default_value_t = 1.0)]
@@ -280,6 +359,25 @@ struct Cli {
     /// (needs --relabel-depth, since recorded evals no longer apply).
     #[arg(long, default_value_t = 0)]
     perturb: usize,
+    /// Export positions quiescence evaluated in a search from each sampled game position
+    /// instead of the position itself, this many per search, each labelled by its own search
+    /// (needs --relabel-depth; --nodes bounds every search).
+    #[arg(long, default_value_t = 0)]
+    leaves: usize,
+    #[arg(long, default_value_t = 0)]
+    nodes: u64,
+    /// With --leaves: nodes of each leaf's label search (0 = --nodes).
+    #[arg(long, default_value_t = 0)]
+    leaf_nodes: u64,
+    /// With --leaves: first search each leaf this many nodes and label only those whose score
+    /// moves at least --screen-min in win probability from the static evaluation.
+    #[arg(long, default_value_t = 0)]
+    screen: u64,
+    #[arg(long, default_value_t = 0.05)]
+    screen_min: f64,
+    /// With --leaves: skip the label search (teacher 0), to rebuild the leaves of an earlier run.
+    #[arg(long)]
+    no_label: bool,
     /// Continue an interrupted export: reopen `--out`, restore the record count and
     /// game-id counter from `<out>.progress`, and skip archive files already done.
     #[arg(long, default_value_t = false)]
@@ -712,26 +810,97 @@ fn consider(
         {
             return;
         }
+        if c.leaves > 0 {
+            for pos in leaves_of(&pos, c, ((game_id as u64) << 20) | ply as u64) {
+                emit(c, seen, out, hashes, acc, game, pos, mirror, ply, game_id, vid);
+            }
+        } else {
+            emit(c, seen, out, hashes, acc, game, pos, mirror, ply, game_id, vid);
+        }
+    }
+}
+
+/// Positions quiescence evaluated in a search from `root`, a random `c.leaves` of them.
+fn leaves_of(root: &GameState, c: &Cfg, seed: u64) -> Vec<GameState> {
+    use apeiron::search::LEAVES;
+    LEAVES.with_borrow_mut(|l| {
+        *l = Default::default();
+        l.cap = c.leaves;
+        l.rng = splitmix(seed) | 1;
+    });
+    let _ = apeiron::search::get_best_move(&mut root.clone(), 64, c.relabel_ms as u128, true, false);
+    LEAVES.with_borrow_mut(|l| {
+        l.cap = 0;
+        std::mem::take(&mut l.got)
+    })
+}
+
+/// Writes `pos` (the position before `ply`'s move, or one its search evaluated).
+#[allow(clippy::too_many_arguments)]
+fn emit(
+    c: &Cfg,
+    seen: &[Mutex<HashSet<u64>>],
+    out: &mut Vec<u8>,
+    hashes: &mut Vec<u8>,
+    acc: &mut Acc,
+    game: &Game,
+    pos: GameState,
+    mirror: Option<&(GameState, i64)>,
+    ply: usize,
+    game_id: u32,
+    vid: u8,
+) {
+    {
+        if c.leaves > 0
+            && (pos.is_in_check() || insufficient_material::evaluate_insufficient_material(&pos))
+        {
+            return;
+        }
         // Positions where the engine skips the net are never trained on.
         if pos.eval_kind != c.kind || base::net_off(&pos) {
             return;
         }
         let mut teacher = game.teacher[ply].unwrap();
         let mut source = game.source;
-        if c.relabel_depth > 0 {
-            let mut gs = pos.clone();
-            let Some((bm, score, _)) = apeiron::search::get_best_move(
-                &mut gs,
-                c.relabel_depth,
-                c.relabel_ms as u128,
-                true,
-                false,
-            ) else {
+        if c.leaves > 0 && NO_LABEL.load(Ordering::Relaxed) {
+            teacher = 0;
+            source = 2;
+        } else if c.relabel_depth > 0 {
+            let search = |nodes: u64| {
+                apeiron::search::OWN_NODE_LIMIT.set(nodes);
+                let r = apeiron::search::get_best_move(
+                    &mut pos.clone(),
+                    c.relabel_depth,
+                    c.relabel_ms as u128,
+                    true,
+                    false,
+                );
+                apeiron::search::OWN_NODE_LIMIT.set(0);
+                r
+            };
+            let mut seen_first = 0;
+            if c.leaves > 0 && c.screen > 0 {
+                let Some((bm, score, _)) = search(c.screen) else { return };
+                let p = |v: i32| 1.0 / (1.0 + (-f64::from(v) / 532.0).exp());
+                let moved = (p(score) - p(apeiron::evaluation::evaluate(&pos))).abs();
+                if moved < c.screen_min
+                    || bm.promotion.is_some()
+                    || pos.board.get_piece(bm.to.x, bm.to.y).is_some()
+                {
+                    return;
+                }
+                seen_first = score;
+            }
+            let Some((bm, score, _)) = search(if c.leaves > 0 { c.leaf_nodes } else { 0 }) else {
                 return;
             };
+            if std::env::var_os("SCREENSTAT").is_some() {
+                let cap = pos.board.get_piece(bm.to.x, bm.to.y).is_some();
+                eprintln!("SS {game_id} {ply} {} {seen_first} {score} {cap}", apeiron::evaluation::evaluate(&pos));
+            }
             // Same quiet definition as data_gen: the chosen move must not capture
             // or promote, and the score must be a real evaluation.
-            if score.abs() >= MATE_FLOOR
+            if (score.abs() >= MATE_FLOOR && c.leaves == 0)
                 || bm.promotion.is_some()
                 || pos.board.get_piece(bm.to.x, bm.to.y).is_some()
             {
@@ -742,7 +911,8 @@ fn consider(
             } else {
                 score
             };
-            source = SOURCE_TEXEL;
+            // (A leaf has no game result: the trainer takes source 2 as score only.)
+            source = if c.leaves > 0 { 2 } else { SOURCE_TEXEL };
         }
         let mut fc = FeatureCollector::default();
         let mut vf = VariantFeatures::default();
@@ -781,6 +951,7 @@ fn consider(
             let fresh = keep && shard.lock().unwrap().insert(pos.hash);
             if fresh {
                 if pos.eval_kind == EvalKind::Generic {
+                    write_pieces(&pos, &fc, stm_score, teacher, game.wdl, vid, game_id, ply);
                     write_nnue(&pos, &fc, stm_score, teacher, game.wdl, vid, source, game_id, ply);
                 }
                 if c.nnue_only {
@@ -901,6 +1072,10 @@ fn replay(
         max_abs_cp: cli.max_abs_cp,
         quiet_tolerance: cli.quiet_tolerance,
         perturb: cli.perturb,
+        leaves: cli.leaves,
+        leaf_nodes: cli.leaf_nodes,
+        screen: cli.screen,
+        screen_min: cli.screen_min,
         relabel_depth: cli.relabel_depth,
         relabel_ms: cli.relabel_ms,
         key_columns: cli.key_columns,
@@ -918,6 +1093,10 @@ fn replay(
             max_abs_cp: cli.max_abs_cp,
             quiet_tolerance: cli.rel_quiet_tolerance,
             perturb: 0,
+            leaves: 0,
+            leaf_nodes: 0,
+            screen: 0,
+            screen_min: 0.0,
             relabel_depth: 0,
             relabel_ms: 0,
             key_columns: cli.key_columns,
@@ -1441,6 +1620,10 @@ fn group_by_variant(games: Vec<Game>) -> Vec<Vec<Game>> {
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(p) = &cli.pieces {
+        let open = |e: &str| BufWriter::new(File::create(p.with_extension(e)).unwrap());
+        let _ = PC.set(Mutex::new((open("ph"), open("pp"), 0)));
+    }
     if let Some(p) = &cli.nnue_out {
         let open = |ext: &str| BufWriter::new(File::create(p.with_extension(ext)).unwrap());
         let _ = NN.set(Mutex::new((open("rec"), open("sp"), 0)));
@@ -1460,6 +1643,9 @@ fn main() {
         .unwrap();
     }
     HASH_COUNTS.store(cli.hash_counts, Ordering::Relaxed);
+    assert!(cli.leaves == 0 || (cli.relabel_depth > 0 && !cli.mirror));
+    apeiron::search::set_node_limit(cli.nodes);
+    NO_LABEL.store(cli.no_label, Ordering::Relaxed);
     let layout = variant_layout(target_kind(&cli.eval_kind))
         .filter(|_| !cli.generic_features)
         .map_or((NUM_FEATURES, schema_hash()), |l| {
@@ -1755,6 +1941,12 @@ fn main() {
         });
     }
 
+    if let Some(pc) = PC.get() {
+        let mut g = pc.lock().unwrap();
+        g.0.flush().unwrap();
+        g.1.flush().unwrap();
+        println!("pieces: {} positions", g.2);
+    }
     if let Some(nn) = NN.get() {
         let mut g = nn.lock().unwrap();
         g.0.flush().unwrap();
