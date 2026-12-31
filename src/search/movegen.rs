@@ -10,6 +10,8 @@ use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures, get_
 
 /// Good quiet threshold
 const GOOD_QUIET_THRESHOLD: i32 = -14000;
+/// The most a quiet move earns for the enemy piece it attacks.
+const MAX_ATTACK: i32 = 36000;
 
 /// Depth-staged tight generation: at remaining depth <= this, quiet slider
 /// candidates are capped per ray (short-range + king-aligned always survive).
@@ -25,6 +27,7 @@ pub enum MoveStage {
     GoodCapture,
     Killer1,
     Killer2,
+    Counter,
     QuietInit,
     GoodQuiet,
     BadCapture,
@@ -56,6 +59,8 @@ struct ScoredMove {
     /// Set only where quiet scoring already computed it; negamax reuses it
     /// instead of running a second `move_gives_check_fast` on the same move.
     gives_check: Option<bool>,
+    /// Place in generation order, which settles ties.
+    nr: u16,
 }
 
 /// (idx, prev_cap, prev_ic, prev_piece, prev_to_h)
@@ -95,7 +100,10 @@ pub struct StagedMoveGen {
     moves: Vec<ScoredMove>,
     cur: usize,
     end_bad_captures: usize,
-    end_bad_quiets: usize,
+    /// The quiets from the first to the second have their full score, best first; those from
+    /// the second on lack the attack bonus.
+    ready_quiet: usize,
+    next_quiet: usize,
     cached_gives_check: Option<bool>,
     end_captures: usize,
     end_generated: usize,
@@ -116,6 +124,8 @@ pub struct StagedMoveGen {
     memo_victim: std::cell::Cell<Option<(i64, i64, bool)>>,
     killer1: Option<Move>,
     killer2: Option<Move>,
+    /// The countermove, once it was handed out before the quiets were generated.
+    counter: Option<Move>,
 
     // Flags
     skip_quiets: bool,
@@ -127,27 +137,6 @@ pub struct StagedMoveGen {
     // Side-to-move pin map, computed once per node and shared by the capture
     // and quiet stages.
     pins_cache: Option<rustc_hash::FxHashMap<crate::board::Coordinate, (i64, i64)>>,
-}
-
-/// Sorts moves with score >= limit to the front in descending order.
-/// Uses slice::sort_unstable_by for O(N log N) performance.
-#[inline]
-fn partial_insertion_sort(moves: &mut [ScoredMove], limit: i32) {
-    if limit == i32::MIN {
-        // Sort everything
-        moves.sort_unstable_by(|a, b| b.score.cmp(&a.score));
-    } else {
-        // Partition moves >= limit to the front
-        let mut left = 0;
-        for i in 0..moves.len() {
-            if moves[i].score >= limit {
-                moves.swap(i, left);
-                left += 1;
-            }
-        }
-        // Sort only the high-scoring segment
-        moves[0..left].sort_unstable_by(|a, b| b.score.cmp(&a.score));
-    }
 }
 
 /// How often the distance between two squares doubles from 1, in quarters.
@@ -284,7 +273,8 @@ impl StagedMoveGen {
                 .unwrap_or_else(|| Vec::with_capacity(64)),
             cur: 0,
             end_bad_captures: 0,
-            end_bad_quiets: 0,
+            ready_quiet: 0,
+            next_quiet: 0,
             cached_gives_check: None,
             end_captures: 0,
             end_generated: 0,
@@ -297,6 +287,7 @@ impl StagedMoveGen {
             memo_victim: std::cell::Cell::new(None),
             killer1,
             killer2,
+            counter: None,
             skip_quiets: false,
             excluded_move: None,
             cont_history_indices: smallvec::SmallVec::new(),
@@ -689,6 +680,50 @@ impl StagedMoveGen {
         }
     }
 
+    /// Takes the best quiet left if it scores more than `above`. The attack bonus costs the
+    /// most, so only moves that could be the best with all of it are asked for theirs.
+    fn best_quiet(&mut self, game: &GameState, above: i32) -> Option<ScoredMove> {
+        let most = if self.depth >= 2 { MAX_ATTACK } else { 0 };
+        while self.next_quiet < self.end_generated {
+            let mut sm = self.moves[self.next_quiet];
+            let ready = &self.moves[self.ready_quiet..self.next_quiet];
+            let could = sm.score.saturating_add(most);
+            if could <= above || ready.first().is_some_and(|r| could < r.score) {
+                break;
+            }
+            if most > 0 && sm.gives_check.is_some() {
+                sm.score += self.attack_bonus(game, &sm.m);
+            }
+            let at =
+                self.ready_quiet + ready.partition_point(|r| (r.score, sm.nr) > (sm.score, r.nr));
+            self.moves.copy_within(at..self.next_quiet, at + 1);
+            self.moves[at] = sm;
+            self.next_quiet += 1;
+        }
+        let best = self.moves[self.ready_quiet..self.next_quiet].first()?;
+        (best.score > above).then(|| {
+            self.ready_quiet += 1;
+            *best
+        })
+    }
+
+    /// The stored reply to the previous move, if its piece still stands where it did.
+    fn countermove(&self, game: &GameState, searcher: &Searcher) -> Option<Move> {
+        if self.ply == 0 || self.prev_from_hash >= 256 || self.prev_to_hash >= 256 {
+            return None;
+        }
+        let (t, x, y, fx, fy) = searcher.countermoves[crate::search::hist_color(game.turn)]
+            [self.prev_from_hash][self.prev_to_hash];
+        let piece = game.board.get_piece(fx as i64, fy as i64)?;
+        (t != 0 && piece.piece_type() as u8 == t && piece.color() == game.turn).then(|| {
+            Move::new(
+                crate::board::Coordinate::new(fx as i64, fy as i64),
+                crate::board::Coordinate::new(x as i64, y as i64),
+                piece,
+            )
+        })
+    }
+
     /// Score quiet move using history heuristics (includes killer/countermove bonuses)
     fn score_quiet(&self, game: &GameState, searcher: &Searcher, m: &Move) -> (i32, Option<bool>) {
         let mut score: i32 = DEFAULT_SORT_QUIET;
@@ -760,7 +795,7 @@ impl StagedMoveGen {
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
         let cur_to_hash = hash_coord_16(m.to.x, m.to.y);
 
-        const CONT_WEIGHTS: [i32; 3] = [1024, 675, 410];
+        const CONT_WEIGHTS: [i32; 3] = [614, 405, 246];
         for &(idx, prev_cap, prev_ic, prev_piece, prev_to_h) in &self.cont_history_indices {
             // Access: cont_history[idx][prev_cap][prev_ic][prev_piece][prev_to_h][cur_from_hash][cur_to_hash]
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
@@ -796,6 +831,12 @@ impl StagedMoveGen {
             score += (quarter_doublings(&m.from, king) - quarter_doublings(&m.to, king)) * 3750;
         }
 
+        (score, Some(gives_check))
+    }
+
+    /// What a quiet move earns for the enemy piece it attacks: at most [`MAX_ATTACK`].
+    fn attack_bonus(&self, game: &GameState, m: &Move) -> i32 {
+        let mut score = 0;
         // A quiet attacking an enemy piece is about twice as likely to be played, and
         // unlike dest-hashed history this signal does not alias at deep nodes. Gated to
         // depth >= 2, since the nodes at depth 1 are the bulk of the tree.
@@ -859,11 +900,10 @@ impl StagedMoveGen {
                 } else {
                     18
                 };
-                score += (best_vv * weight).min(36000);
+                score += (best_vv * weight).min(MAX_ATTACK);
             }
         }
-
-        (score, Some(gives_check))
+        score
     }
 
     /// `is_square_attacked` against a one-entry memo. The picker scores a single
@@ -909,7 +949,10 @@ impl StagedMoveGen {
             (captured_val + (1 << 28), None)
         } else {
             // Quiet: use history
-            self.score_quiet(game, searcher, m)
+            let (score, check) = self.score_quiet(game, searcher, m);
+            // Killers and runs to the far shell come without a check bit: their score is final.
+            let bonus = check.map_or(0, |_| self.attack_bonus(game, m));
+            (score + bonus, check)
         }
     }
 
@@ -1164,6 +1207,7 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check: None,
+                nr: 0,
             });
         }
     }
@@ -1214,6 +1258,7 @@ impl StagedMoveGen {
                     ))
                 || Self::moves_match(&m, &self.killer1)
                 || Self::moves_match(&m, &self.killer2)
+                || Self::moves_match(&m, &self.counter)
             {
                 continue;
             }
@@ -1222,6 +1267,7 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check,
+                nr: self.moves.len() as u16,
             });
         }
     }
@@ -1239,6 +1285,7 @@ impl StagedMoveGen {
                 m,
                 score,
                 gives_check,
+                nr: self.moves.len() as u16,
             });
         }
     }
@@ -1283,8 +1330,7 @@ impl StagedMoveGen {
                     self.end_bad_captures = 0;
                     self.end_captures = self.moves.len();
 
-                    // Sort all captures (limit = MIN to include all)
-                    partial_insertion_sort(&mut self.moves, i32::MIN);
+                    self.moves.sort_unstable_by(|a, b| b.score.cmp(&a.score));
 
                     self.stage = match self.stage {
                         MoveStage::CaptureInit => MoveStage::GoodCapture,
@@ -1345,7 +1391,7 @@ impl StagedMoveGen {
                 }
 
                 MoveStage::Killer2 => {
-                    self.stage = MoveStage::QuietInit;
+                    self.stage = MoveStage::Counter;
                     // Lazy Killer 2
                     if self.skip_quiets {
                         continue;
@@ -1367,6 +1413,25 @@ impl StagedMoveGen {
                     }
                 }
 
+                MoveStage::Counter => {
+                    self.stage = MoveStage::QuietInit;
+                    if self.skip_quiets {
+                        continue;
+                    }
+                    if let Some(m) = self.countermove(game, searcher)
+                        && !self.is_tt_move(&m)
+                        && !self.is_excluded(&m)
+                        && !Self::moves_match(&m, &self.killer1)
+                        && !Self::moves_match(&m, &self.killer2)
+                        && !Self::is_capture(game, &m)
+                        && !game.is_en_passant(&m)
+                        && Self::is_pseudo_legal(game, &m)
+                    {
+                        self.counter = Some(m);
+                        return Some(m);
+                    }
+                }
+
                 MoveStage::QuietInit => {
                     if self.skip_quiets {
                         // Prepare for bad captures
@@ -1382,33 +1447,19 @@ impl StagedMoveGen {
                     self.generate_quiets(game, searcher);
                     self.end_generated = self.moves.len();
 
-                    // Partial sort with depth-based limit
-                    let limit = -3560 * self.depth;
-                    partial_insertion_sort(&mut self.moves[quiet_start..], limit);
-
-                    self.cur = quiet_start;
-                    self.end_bad_quiets = quiet_start;
+                    self.moves[quiet_start..]
+                        .sort_unstable_by_key(|q| (std::cmp::Reverse(q.score), q.nr));
+                    self.ready_quiet = quiet_start;
+                    self.next_quiet = quiet_start;
                     self.stage = MoveStage::GoodQuiet;
                 }
 
                 MoveStage::GoodQuiet => {
-                    if self.skip_quiets {
-                        self.cur = 0;
-                        self.stage = MoveStage::BadCapture;
-                        continue;
-                    }
-
-                    while self.cur < self.end_generated {
-                        if self.moves[self.cur].score > GOOD_QUIET_THRESHOLD {
-                            let sm = self.moves[self.cur];
-                            self.cur += 1;
-                            self.cached_gives_check = sm.gives_check;
-                            return Some(sm.m);
-                        }
-                        // Bad quiet - swap to the front of the quiet span for later
-                        self.moves.swap(self.end_bad_quiets, self.cur);
-                        self.end_bad_quiets += 1;
-                        self.cur += 1;
+                    if !self.skip_quiets
+                        && let Some(sm) = self.best_quiet(game, GOOD_QUIET_THRESHOLD)
+                    {
+                        self.cached_gives_check = sm.gives_check;
+                        return Some(sm.m);
                     }
 
                     // Prepare for bad captures
@@ -1423,8 +1474,6 @@ impl StagedMoveGen {
                         return Some(m);
                     }
 
-                    // Prepare for bad quiets
-                    self.cur = self.end_captures;
                     self.stage = MoveStage::BadQuiet;
                 }
 
@@ -1434,9 +1483,7 @@ impl StagedMoveGen {
                         return None;
                     }
 
-                    if self.cur < self.end_bad_quiets {
-                        let sm = self.moves[self.cur];
-                        self.cur += 1;
+                    if let Some(sm) = self.best_quiet(game, i32::MIN) {
                         self.cached_gives_check = sm.gives_check;
                         return Some(sm.m);
                     }
@@ -1450,7 +1497,7 @@ impl StagedMoveGen {
                     self.end_generated = self.moves.len();
                     self.cur = 0;
 
-                    partial_insertion_sort(&mut self.moves, i32::MIN);
+                    self.moves.sort_unstable_by(|a, b| b.score.cmp(&a.score));
 
                     self.stage = MoveStage::Evasion;
                 }
@@ -1906,6 +1953,8 @@ mod tests {
             quiet.piece.piece_type() as u8,
             quiet.to.x as i32,
             quiet.to.y as i32,
+            quiet.from.x as i32,
+            quiet.from.y as i32,
         );
         let picker = StagedMoveGen::new(None, 1, 2, &searcher, &game);
         assert!(picker.score_quiet(&game, &searcher, &quiet).0 >= sort_countermove());

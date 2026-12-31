@@ -328,8 +328,8 @@ pub const PAWN_HISTORY_SIZE: usize = 1024;
 pub const PAWN_HISTORY_MASK: u64 = (PAWN_HISTORY_SIZE - 1) as u64;
 
 /// [pawn_hash % SIZE][piece_type][to_hash] -> history score.
-/// `[side of the reply][previous from bucket][previous to bucket]` -> (piece, to x, to y).
-pub type CounterMoveTable = [[[(u8, i32, i32); 256]; 256]; 2];
+/// `[side of the reply][previous from bucket][previous to bucket]` -> (piece, to x, to y, from x, from y).
+pub type CounterMoveTable = [[[(u8, i32, i32, i32, i32); 256]; 256]; 2];
 
 pub type PawnHistTable = [[[i16; 256]; 32]; PAWN_HISTORY_SIZE];
 
@@ -1092,8 +1092,7 @@ pub struct Searcher {
     /// Quiet history [side][hash of from and to square].
     pub from_to_history: Box<[[i32; 4096]; 2]>,
 
-    // Countermove heuristic [prev_from_hash][prev_to_hash] -> (piece_type, to_x, to_y)
-    // Stores the move that refuted the previous move (for quiet beta cutoffs).
+    // Countermove heuristic: stores the move that refuted the previous move (for quiet beta cutoffs).
     /// `[side of the reply][previous from bucket][previous to bucket]`.
     pub countermoves: Box<CounterMoveTable>,
 
@@ -1293,7 +1292,7 @@ impl Searcher {
             },
             countermoves: unsafe {
                 Box::from_raw(Box::into_raw(
-                    vec![(0u8, 0i32, 0i32); 2 * 256 * 256].into_boxed_slice(),
+                    vec![(0u8, 0i32, 0i32, 0i32, 0i32); 2 * 256 * 256].into_boxed_slice(),
                 ) as *mut CounterMoveTable)
             },
             in_check_history: vec![false; MAX_PLY],
@@ -1582,7 +1581,7 @@ impl Searcher {
         // Reset countermoves
         for row in self.countermoves.iter_mut().flatten() {
             for val in row.iter_mut() {
-                *val = (0, 0, 0);
+                *val = (0, 0, 0, 0, 0);
             }
         }
 
@@ -4199,14 +4198,19 @@ fn update_quiet_best_stats(
         searcher.killers[ply][0] = Some(*m);
     }
 
-    // Countermove heuristic. The destination is truncated to i32 here and
+    // Countermove heuristic. The squares are truncated to i32 here and
     // at the read site alike, so a false match needs a 2^32 coordinate gap,
     // which the far-escape shell (+/-4063) keeps out of reach.
     if ply > 0 && searcher.plies_from_null[ply] != 1 && m.promotion.is_none() {
         let (prev_from_hash, prev_to_hash) = searcher.prev_move_stack[ply - 1];
         if prev_from_hash < 256 && prev_to_hash < 256 {
-            searcher.countermoves[hist_color(m.piece.color())][prev_from_hash][prev_to_hash] =
-                (m.piece.piece_type() as u8, m.to.x as i32, m.to.y as i32);
+            searcher.countermoves[hist_color(m.piece.color())][prev_from_hash][prev_to_hash] = (
+                m.piece.piece_type() as u8,
+                m.to.x as i32,
+                m.to.y as i32,
+                m.from.x as i32,
+                m.from.y as i32,
+            );
         }
     }
 
@@ -5103,9 +5107,6 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             // A quiet hardly ever makes up for a static evaluation well short of alpha.
             if !in_check && static_eval < alpha - 75 {
                 quiets = quiets * 11 / 20;
-            }
-            if cut_node {
-                quiets = quiets * 17 / 20;
             }
             lmp_count = quiets.max(1) as usize;
 
