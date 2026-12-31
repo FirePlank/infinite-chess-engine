@@ -28,6 +28,7 @@ pub enum MoveStage {
     Killer1,
     Killer2,
     Counter,
+    Follow,
     QuietInit,
     GoodQuiet,
     BadCapture,
@@ -126,6 +127,7 @@ pub struct StagedMoveGen {
     killer2: Option<Move>,
     /// The countermove, once it was handed out before the quiets were generated.
     counter: Option<Move>,
+    follow: Option<Move>,
 
     // Flags
     skip_quiets: bool,
@@ -253,6 +255,11 @@ impl StagedMoveGen {
         } else {
             (usize::MAX, usize::MAX)
         };
+        let prev_from_hash = if prev_from_hash < 256 && crate::search::params::t_cm_key() != 0 {
+            searcher.moved_piece_history[ply - 1] as usize
+        } else {
+            prev_from_hash
+        };
 
         let killer1 = if ply < searcher.killers.len() {
             searcher.killers[ply][0]
@@ -288,6 +295,7 @@ impl StagedMoveGen {
             killer1,
             killer2,
             counter: None,
+            follow: None,
             skip_quiets: false,
             excluded_move: None,
             cont_history_indices: smallvec::SmallVec::new(),
@@ -712,8 +720,17 @@ impl StagedMoveGen {
         if self.ply == 0 || self.prev_from_hash >= 256 || self.prev_to_hash >= 256 {
             return None;
         }
-        let (t, x, y, fx, fy) = searcher.countermoves[crate::search::hist_color(game.turn)]
-            [self.prev_from_hash][self.prev_to_hash];
+        Self::stored_reply(
+            game,
+            searcher.countermoves[crate::search::hist_color(game.turn)][self.prev_from_hash]
+                [self.prev_to_hash],
+        )
+    }
+
+    fn stored_reply(
+        game: &GameState,
+        (t, x, y, fx, fy): (u8, i32, i32, i32, i32),
+    ) -> Option<Move> {
         let piece = game.board.get_piece(fx as i64, fy as i64)?;
         (t != 0 && piece.piece_type() as u8 == t && piece.color() == game.turn).then(|| {
             Move::new(
@@ -795,13 +812,12 @@ impl StagedMoveGen {
         let cur_from_hash = hash_coord_16(m.from.x, m.from.y);
         let cur_to_hash = hash_coord_16(m.to.x, m.to.y);
 
-        const CONT_WEIGHTS: [i32; 3] = [614, 405, 246];
         for &(idx, prev_cap, prev_ic, prev_piece, prev_to_h) in &self.cont_history_indices {
             // Access: cont_history[idx][prev_cap][prev_ic][prev_piece][prev_to_h][cur_from_hash][cur_to_hash]
             let slot = idx + 3 * crate::search::hist_color(m.piece.color());
             let val = searcher.cont_history[slot][prev_cap][prev_ic][prev_piece][prev_to_h]
                 [cur_from_hash][cur_to_hash] as i32;
-            score += (val * CONT_WEIGHTS[idx]) / 1024;
+            score += (val * ([1024, 675, 410][idx] * crate::search::params::t_o_cont() / 100)) / 1024;
         }
 
         let gives_check = Self::move_gives_check_fast(game, m);
@@ -952,7 +968,8 @@ impl StagedMoveGen {
             let (score, check) = self.score_quiet(game, searcher, m);
             // Killers and runs to the far shell come without a check bit: their score is final.
             let bonus = check.map_or(0, |_| self.attack_bonus(game, m));
-            (score + bonus, check)
+            let king = if m.piece.piece_type().is_royal() { crate::search::params::t_e_king() } else { 0 };
+            (score + bonus + king, check)
         }
     }
 
@@ -1259,6 +1276,7 @@ impl StagedMoveGen {
                 || Self::moves_match(&m, &self.killer1)
                 || Self::moves_match(&m, &self.killer2)
                 || Self::moves_match(&m, &self.counter)
+                || Self::moves_match(&m, &self.follow)
             {
                 continue;
             }
@@ -1413,8 +1431,31 @@ impl StagedMoveGen {
                     }
                 }
 
-                MoveStage::Counter => {
+                MoveStage::Follow => {
                     self.stage = MoveStage::QuietInit;
+                    if self.skip_quiets || crate::search::params::t_follow() == 0 || self.ply < 2 || searcher.plies_from_null[self.ply] <= 2 {
+                        continue;
+                    }
+                    let e = searcher.followups[crate::search::hist_color(game.turn)]
+                        [searcher.moved_piece_history[self.ply - 2] as usize & 31]
+                        [searcher.prev_move_stack[self.ply - 2].1 & 255];
+                    if let Some(m) = Self::stored_reply(game, e)
+                        && !self.is_tt_move(&m)
+                        && !self.is_excluded(&m)
+                        && !Self::moves_match(&m, &self.killer1)
+                        && !Self::moves_match(&m, &self.killer2)
+                        && !Self::moves_match(&m, &self.counter)
+                        && !Self::is_capture(game, &m)
+                        && !game.is_en_passant(&m)
+                        && Self::is_pseudo_legal(game, &m)
+                    {
+                        self.follow = Some(m);
+                        return Some(m);
+                    }
+                }
+
+                MoveStage::Counter => {
+                    self.stage = MoveStage::Follow;
                     if self.skip_quiets {
                         continue;
                     }

@@ -4,6 +4,7 @@ use crate::evaluation::evaluate;
 use crate::game::{GameState, WinCondition};
 use crate::moves::{Move, MoveGenContext, MoveList, get_quiescence_captures};
 use crate::search::params::{
+    t_asp_abs, t_cm_key, t_e_lmr, t_fall, t_follow, t_mal_dec, t_pv_low, t_qs_even,
     aspiration_fail_mult, aspiration_max_window, aspiration_window, delta_margin,
     history_bonus_base, history_bonus_cap, history_bonus_sub, hlp_history_leaf, hlp_history_reduce,
     hlp_max_depth, hlp_min_moves, iir_min_depth, lmp_base, lmp_depth_mult, lmr_cutoff_thresh,
@@ -1095,6 +1096,7 @@ pub struct Searcher {
     // Countermove heuristic: stores the move that refuted the previous move (for quiet beta cutoffs).
     /// `[side of the reply][previous from bucket][previous to bucket]`.
     pub countermoves: Box<CounterMoveTable>,
+    pub followups: Box<[[[(u8, i32, i32, i32, i32); 256]; 32]; 2]>,
 
     // Previous move info for countermove heuristic (from_hash, to_hash)
     pub prev_move_stack: Vec<(usize, usize)>,
@@ -1290,6 +1292,7 @@ impl Searcher {
                     Box::into_raw(vec![0i32; 32 * 512].into_boxed_slice()) as *mut [[i32; 512]; 32]
                 )
             },
+            followups: Box::new([[[(0, 0, 0, 0, 0); 256]; 32]; 2]),
             countermoves: unsafe {
                 Box::from_raw(Box::into_raw(
                     vec![(0u8, 0i32, 0i32, 0i32, 0i32); 2 * 256 * 256].into_boxed_slice(),
@@ -1578,6 +1581,7 @@ impl Searcher {
             k[1] = None;
         }
 
+        *self.followups = [[[(0, 0, 0, 0, 0); 256]; 32]; 2];
         // Reset countermoves
         for row in self.countermoves.iter_mut().flatten() {
             for val in row.iter_mut() {
@@ -2430,7 +2434,7 @@ fn search_with_searcher(
             } else {
                 [lean, -lean]
             };
-            let asp_win = aspiration_window();
+            let asp_win = aspiration_window() + searcher.prev_score.abs().min(3000) * crate::search::params::t_asp_abs() / 256;
             let mut alpha = searcher.prev_score - asp_win;
             let mut beta = searcher.prev_score + asp_win;
             let mut window_size = asp_win;
@@ -4172,7 +4176,9 @@ fn update_quiet_best_stats(
         *e += adj - ((*e * adj.abs()) >> 14);
     }
 
-    for quiet in quiets_searched {
+    let full = malus;
+    for (i, quiet) in quiets_searched.iter().enumerate() {
+        let malus = full * (100 - (i as i32 * crate::search::params::t_mal_dec()).min(60)) / 100;
         let qidx = hash_move_dest(quiet);
         if quiet.piece.piece_type() == m.piece.piece_type() && qidx == idx {
             continue;
@@ -4202,7 +4208,21 @@ fn update_quiet_best_stats(
     // at the read site alike, so a false match needs a 2^32 coordinate gap,
     // which the far-escape shell (+/-4063) keeps out of reach.
     if ply > 0 && searcher.plies_from_null[ply] != 1 && m.promotion.is_none() {
-        let (prev_from_hash, prev_to_hash) = searcher.prev_move_stack[ply - 1];
+        let (mut prev_from_hash, prev_to_hash) = searcher.prev_move_stack[ply - 1];
+        if crate::search::params::t_cm_key() != 0 {
+            prev_from_hash = searcher.moved_piece_history[ply - 1] as usize;
+        }
+        if ply > 1 && crate::search::params::t_follow() != 0 {
+            let to = searcher.prev_move_stack[ply - 2].1 & 255;
+            let pt = searcher.moved_piece_history[ply - 2] as usize & 31;
+            searcher.followups[hist_color(m.piece.color())][pt][to] = (
+                m.piece.piece_type() as u8,
+                m.to.x as i32,
+                m.to.y as i32,
+                m.from.x as i32,
+                m.from.y as i32,
+            );
+        }
         if prev_from_hash < 256 && prev_to_hash < 256 {
             searcher.countermoves[hist_color(m.piece.color())][prev_from_hash][prev_to_hash] = (
                 m.piece.piece_type() as u8,
@@ -5108,6 +5128,12 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             if !in_check && static_eval < alpha - 75 {
                 quiets = quiets * 11 / 20;
             }
+            if is_pv && !in_check && static_eval < alpha - 150 {
+                quiets = quiets * crate::search::params::t_pv_low() / 100;
+            }
+            if !in_check && ply >= 2 && static_eval < searcher.eval_stack[ply - 2] - 100 {
+                quiets = quiets * crate::search::params::t_fall() / 100;
+            }
             lmp_count = quiets.max(1) as usize;
 
             // Signal movegen to skip quiet generation entirely (truly lazy)
@@ -5547,6 +5573,9 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                     .clamp(-((!all_node) as i32), ((depth as i32) - 2).max(0));
             } else if in_check && !is_capture && depth >= 3 && legal_moves >= 3 {
                 reduction = 1;
+                if crate::search::params::t_e_lmr() != 0 && legal_moves >= 8 && depth >= 5 {
+                    reduction = 2;
+                }
             }
 
             // Base child depth after LMR (with singular extension if applicable)
@@ -6383,7 +6412,7 @@ fn quiescence(
             // thresholds, so one see_ge early-outs where a full swap would not.
             // Deep in qsearch an even trade only lengthens the chain: a melee of heavy
             // pieces trades down 16 plies wide. From there on a capture must win.
-            let floor = if qs_ply >= QS_EVEN_TRADE_PLY { 1 } else { -37 };
+            let floor = if qs_ply as i32 >= crate::search::params::t_qs_even() { 1 } else { -37 };
             let need = floor.max(
                 alpha
                     .saturating_sub(best_value)
