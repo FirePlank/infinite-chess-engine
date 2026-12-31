@@ -83,10 +83,7 @@ pub fn score_move(
         } else {
             // Countermove check
             if ply > 0 {
-                let (mut prev_from_hash, prev_to_hash) = searcher.prev_move_stack[ply - 1];
-                if crate::search::params::t_cm_key() != 0 {
-                    prev_from_hash = searcher.moved_piece_history[ply - 1] as usize;
-                }
+                let (prev_from_hash, prev_to_hash) = searcher.prev_move_stack[ply - 1];
                 if prev_from_hash < 256 && prev_to_hash < 256 {
                     let (cm_piece, cm_to_x, cm_to_y, ..) = searcher.countermoves
                         [crate::search::hist_color(m.piece.color())][prev_from_hash][prev_to_hash];
