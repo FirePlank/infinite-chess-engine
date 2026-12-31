@@ -160,7 +160,7 @@ search_params! {
     lmr_divisor: usize = 2 => (1, 8, 1.0, 0.002, "Late move reduction divisor");
     lmr_cutoff_thresh: u8 = 2 => (1, 8, 1.0, 0.002, "Late move reduction cutoff threshold");
     hlp_max_depth: usize = 4 => (1, 8, 1.0, 0.002, "History leaf pruning maximum depth");
-    hlp_min_moves: usize = 5 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
+    hlp_min_moves: usize = 6 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
     hlp_history_reduce: i32 = 300 => (-2000, 2000, 64.0, 0.002, "History threshold for extra late-move reduction");
     hlp_history_leaf: i32 = 0 => (-2000, 2000, 64.0, 0.002, "History threshold for pruning leaf moves");
     lmp_base: usize = 2 => (1, 12, 1.0, 0.002, "Late move pruning base");
@@ -193,7 +193,7 @@ search_params! {
     history_bonus_sub: i32 = 150 => (0, 1024, 16.0, 0.002, "History bonus subtraction");
     history_bonus_cap: i32 = 1550 => (64, 8192, 64.0, 0.002, "History bonus cap");
     history_max_gravity: i32 = 16384 => (1024, 32768, 256.0, 0.002, "History gravity clamp");
-    pawn_history_bonus_scale: i32 = 2 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
+    pawn_history_bonus_scale: i32 = 3 => (0, 8, 1.0, 0.002, "Pawn history bonus scale");
     pawn_history_malus_scale: i32 = 9 => (0, 64, 4.0, 0.002, "Pawn history malus scale, in sixteenths");
     delta_margin: i32 = 340 => (0, 512, 8.0, 0.002, "Quiescence delta pruning margin");
 }
