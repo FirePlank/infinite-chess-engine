@@ -652,7 +652,7 @@ impl StagedMoveGen {
             let history_score =
                 searcher.history[crate::search::hist_color(m.piece.color())][pt_idx][hist_idx];
 
-            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / crate::search::params::t_c_hist()) + (history_score / crate::search::params::t_c_quiet())
+            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / 8) + (history_score / 8)
         } else if game.is_en_passant(m) {
             // The victim sits beside m.to, not on it, so the branch above scores a
             // real pawn capture as 0 and sorts it below every other capture.
@@ -665,7 +665,7 @@ impl StagedMoveGen {
                 .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
                 .copied()
                 .unwrap_or(0);
-            10 * victim_val - attacker_val + (cap_hist / crate::search::params::t_c_hist())
+            10 * victim_val - attacker_val + (cap_hist / 8)
         } else if let Some(pt) = m.promotion {
             // A quiet promotion has no victim, so the branch above never sees it
             // and it sorted at 0, below every capture; price it by what it wins.
@@ -674,7 +674,7 @@ impl StagedMoveGen {
             let hist_idx = hash_move_dest(m);
             let history_score = searcher.history[crate::search::hist_color(m.piece.color())]
                 [m.piece.piece_type() as usize][hist_idx];
-            10 * promo_gain - attacker_val + (history_score / crate::search::params::t_c_quiet())
+            10 * promo_gain - attacker_val + (history_score / 8)
         } else {
             0
         }
@@ -1353,7 +1353,7 @@ impl StagedMoveGen {
                                 .get_piece(sm.m.to.x, sm.m.to.y)
                                 .is_some_and(|p| p.piece_type().is_neutral_type());
 
-                        if !neutral_take && super::see_ge(game, &sm.m, crate::search::params::t_c_see()) {
+                        if !neutral_take && super::see_ge(game, &sm.m, -18) {
                             self.cur += 1;
                             return Some(sm.m);
                         } else {
