@@ -146,8 +146,8 @@ const FAR_SLIDER_PRUNE_MAX_DEPTH: usize = 6;
 const FAR_SLIDER_PRUNE_MAX_WORLD: i64 = 200;
 /// LMP is tuned for open-plane branching; scale the count down when bounded.
 const LMP_BOUNDED_WORLD: i64 = 200;
-const LMP_BOUNDED_NUM: usize = 1;
-const LMP_BOUNDED_DEN: usize = 4;
+const LMP_BOUNDED_NUM: usize = 33;
+const LMP_BOUNDED_DEN: usize = 100;
 pub const MATE_VALUE: i32 = 900_000;
 pub const MATE_SCORE: i32 = 800_000;
 pub const THINK_TIME_MS: u128 = 3000; // 3 seconds per move (default, may be overridden by caller)
@@ -5008,7 +5008,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             && let Some(tt_v) = tt_value
             && !is_decisive(tt_v)
         {
-            Some((tt_v, (depth - 1) * 9 / 20)) // (singular_beta_base, singular_depth)
+            Some((tt_v, (depth - 1) * 39 / 100)) // (singular_beta_base, singular_depth)
         } else {
             None
         }
@@ -5463,7 +5463,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
             {
                 // In 1/1024 ply until the clamp below; the offset makes up for the terms no
                 // longer rounding down one by one.
-                reduction = get_lmr_fine(depth, legal_moves) - 400;
+                reduction = 624 + (get_lmr_fine(depth, legal_moves) - 1024) * 9 / 10;
 
                 // Reduce more when position is not improving
                 if !improving {
@@ -5523,7 +5523,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 if ply + 1 < MAX_PLY && searcher.cutoff_cnt[ply + 1] > lmr_cutoff_thresh() {
                     reduction += 1300;
                     if all_node {
-                        reduction += 1250;
+                        reduction += 800;
                     }
                 }
 
