@@ -36,6 +36,7 @@ jobs:
       elo0: ${{ steps.cfg.outputs.elo0 }}
       elo1: ${{ steps.cfg.outputs.elo1 }}
       adj: ${{ steps.cfg.outputs.adj }}
+      book: ${{ steps.cfg.outputs.book }}
       total: ${{ steps.cfg.outputs.total }}
     steps:
       - uses: actions/checkout@v7
@@ -62,6 +63,8 @@ jobs:
             echo "elo1=$(jq -r '.elo1 // 5' $c)"
             # Max-ply adjudication threshold in cp; 0 scores capped games as draws.
             echo "adj=$(jq -r '.adjudication // 1000' $c)"
+            # Random opening plies of each pair.
+            echo "book=$(jq -r '.book_plies // 8' $c)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Cache toolchain
@@ -183,7 +186,7 @@ jobs:
           # The harness saves its games file every 10 games; report from it off the hot path.
           ( while sleep 180; do report pending; done ) &
           # min-games = the shard size: a shard alone never has the evidence to stop.
-          ./bins/new-sprt run             --old-bin "$PWD/bins/old-sprt" --new-bin "$PWD/bins/new-sprt"             --old-commit "${{ needs.setup.outputs.old }}" --new-commit "${{ needs.setup.outputs.name }}"             --variants "${{ needs.setup.outputs.variants }}" --tc "${{ needs.setup.outputs.tc }}"             --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" --maxply-adjudication "${{ needs.setup.outputs.adj }}"             --concurrency "$(nproc)" --compact             --min-games "${{ needs.setup.outputs.per_shard }}" --max-games "${{ needs.setup.outputs.per_shard }}"             --games "$G" --results results.json | tail -20
+          ./bins/new-sprt run             --old-bin "$PWD/bins/old-sprt" --new-bin "$PWD/bins/new-sprt"             --old-commit "${{ needs.setup.outputs.old }}" --new-commit "${{ needs.setup.outputs.name }}"             --variants "${{ needs.setup.outputs.variants }}" --tc "${{ needs.setup.outputs.tc }}"             --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" --maxply-adjudication "${{ needs.setup.outputs.adj }}" --book-plies "${{ needs.setup.outputs.book }}"             --concurrency "$(nproc)" --compact             --min-games "${{ needs.setup.outputs.per_shard }}" --max-games "${{ needs.setup.outputs.per_shard }}"             --games "$G" --results results.json | tail -20
           kill %1 2> /dev/null || true
           report success
 

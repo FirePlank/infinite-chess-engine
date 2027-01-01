@@ -1663,6 +1663,13 @@ fn play_game(
             book_new = None;
             book_old = None;
         }
+        // Book moves are searched to a fixed depth with no clock: a short time control
+        // would otherwise cut them off before the noise can vary the opening.
+        let (sent_wtime, sent_btime, sent_inc) = if in_book {
+            (0, 0, 0)
+        } else {
+            (white_clock, black_clock, config.tc_inc_ms)
+        };
 
         let bin = if is_new_turn {
             &config.new_bin
@@ -1714,10 +1721,10 @@ fn play_game(
             let req = ServeRequest {
                 icn: subprocess_icn.clone(),
                 variant: variant.to_str().to_string(),
-                wtime: white_clock,
-                btime: black_clock,
-                winc: config.tc_inc_ms,
-                binc: config.tc_inc_ms,
+                wtime: sent_wtime,
+                btime: sent_btime,
+                winc: sent_inc,
+                binc: sent_inc,
                 fixed_time: if in_book {
                     Some(600_000)
                 } else {
@@ -1793,13 +1800,13 @@ fn play_game(
                 .arg("--icn")
                 .arg(&subprocess_icn)
                 .arg("--wtime")
-                .arg(white_clock.to_string())
+                .arg(sent_wtime.to_string())
                 .arg("--btime")
-                .arg(black_clock.to_string())
+                .arg(sent_btime.to_string())
                 .arg("--winc")
-                .arg(config.tc_inc_ms.to_string())
+                .arg(sent_inc.to_string())
                 .arg("--binc")
-                .arg(config.tc_inc_ms.to_string())
+                .arg(sent_inc.to_string())
                 .arg("--variant")
                 .arg(variant.to_str());
 
