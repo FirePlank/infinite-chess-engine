@@ -160,7 +160,7 @@ search_params! {
     lmr_divisor: usize = 2 => (1, 8, 1.0, 0.002, "Late move reduction divisor");
     lmr_cutoff_thresh: u8 = 2 => (1, 8, 1.0, 0.002, "Late move reduction cutoff threshold");
     hlp_max_depth: usize = 4 => (1, 8, 1.0, 0.002, "History leaf pruning maximum depth");
-    hlp_min_moves: usize = 6 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
+    hlp_min_moves: usize = 7 => (1, 16, 1.0, 0.002, "History leaf pruning minimum move count");
     hlp_history_reduce: i32 = 300 => (-2000, 2000, 64.0, 0.002, "History threshold for extra late-move reduction");
     hlp_history_leaf: i32 = 0 => (-2000, 2000, 64.0, 0.002, "History threshold for pruning leaf moves");
     lmp_base: usize = 2 => (1, 12, 1.0, 0.002, "Late move pruning base");
@@ -189,7 +189,7 @@ search_params! {
     sort_killer1: i32 = 900_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Primary killer ordering bonus");
     sort_killer2: i32 = 800_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Secondary killer ordering bonus");
     sort_countermove: i32 = 600_000 => (100_000, 4_000_000, 50_000.0, 0.002, "Countermove ordering bonus");
-    history_bonus_base: i32 = 335 => (0, 1024, 16.0, 0.002, "History bonus base");
+    history_bonus_base: i32 = 260 => (0, 1024, 16.0, 0.002, "History bonus base");
     history_bonus_sub: i32 = 150 => (0, 1024, 16.0, 0.002, "History bonus subtraction");
     history_bonus_cap: i32 = 1550 => (64, 8192, 64.0, 0.002, "History bonus cap");
     history_max_gravity: i32 = 16384 => (1024, 32768, 256.0, 0.002, "History gravity clamp");
