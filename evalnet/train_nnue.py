@@ -108,10 +108,11 @@ def load_sets(specs, device, max_records=0, sample=1.0, seed=1, td=None):
             all_td = np.memmap(prefix + ".td", dtype="<f4", mode="r").reshape(len(lens_all), -1)
             course = np.asarray(all_td[sel, td])
         x = np.empty((len(sel), m["dense"]), dtype=np.int16)
-        sp_parts = []
+        sp = np.empty(int(lens_all[sel].sum()), np.uint16)
+        at = 0
         nonpawn = np.empty(len(sel), dtype=np.int64)
-        for i in range(0, len(sel), 1_000_000):
-            s_ = sel[i : i + 1_000_000]
+        for i in range(0, len(sel), 200_000):
+            s_ = sel[i : i + 200_000]
             chunk = rec_all[s_]
             x[i : i + len(s_)] = chunk["x"]
             for n, _ in small:
@@ -119,13 +120,13 @@ def load_sets(specs, device, max_records=0, sample=1.0, seed=1, td=None):
             del chunk
             ln, st = lens_all[s_], off_all[s_]
             idx = np.repeat(st - (np.cumsum(ln) - ln), ln) + np.arange(int(ln.sum()))
-            sp_parts.append(np.asarray(sp_all[idx]))
+            part = sp[at : at + len(idx)] = sp_all[idx]
+            at += len(idx)
             # View 0 lists every coloured piece but its own anchor king: count its pawns.
-            pawn = np.concatenate([[0], np.cumsum((sp_parts[-1] // AXIS2) % NT == PAWN_T, dtype=np.int64)])
+            pawn = np.concatenate([[0], np.cumsum((part // AXIS2) % NT == PAWN_T, dtype=np.int64)])
             n0c = rec["n0"][i : i + len(s_)].astype(np.int64)
             start = np.cumsum(ln) - ln
             nonpawn[i : i + len(s_)] = n0c + 1 - (pawn[start + n0c] - pawn[start])
-        sp = np.concatenate(sp_parts) if sp_parts else np.zeros(0, np.uint16)
         lens = rec["n0"].astype(np.int64) + rec["n1"].astype(np.int64)
         off = np.concatenate([[0], np.cumsum(lens)[:-1]])
         capped = uncap_draws(rec) if len(rec) else 0
