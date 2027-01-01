@@ -1,10 +1,10 @@
 {
-  "name": "fast1a",
-  "old": "b617dfb4",
-  "games": 60000,
+  "name": "744_values",
+  "old": "ca1c4a67",
+  "games": 6000,
   "shards": 38,
   "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
-  "tc": "3+0.03",
+  "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 0
