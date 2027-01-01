@@ -1,12 +1,12 @@
 {
-  "name": "fast8a",
-  "old": "8e7d398a",
-  "games": 120000,
+  "name": "748_net",
+  "old": "6972a5d4",
+  "games": 6000,
   "shards": 38,
   "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
-  "tc": "3+0.03",
+  "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 0,
-  "book_plies": 12
+  "book_plies": 8
 }
