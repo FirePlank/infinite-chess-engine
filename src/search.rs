@@ -5004,7 +5004,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
     {
         if tt_hit_node
             && (tt_data_bound == TTFlag::LowerBound || tt_data_bound == TTFlag::Exact)
-            && tt_data_depth as usize >= depth.saturating_sub(2)
+            && tt_data_depth as usize >= depth.saturating_sub(3)
             && let Some(tt_v) = tt_value
             && !is_decisive(tt_v)
         {
@@ -5473,7 +5473,7 @@ fn negamax(ctx: &mut NegamaxContext) -> i32 {
                 // A capturing TT move means these quiets are competing against a
                 // tactical refutation, so they earn more reduction.
                 if tt_capture {
-                    reduction += 500;
+                    reduction += 1024;
                 }
 
                 // A cut node is expected to fail high on an early move, so the moves
