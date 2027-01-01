@@ -652,7 +652,7 @@ impl StagedMoveGen {
             let history_score =
                 searcher.history[crate::search::hist_color(m.piece.color())][pt_idx][hist_idx];
 
-            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / 4) + (history_score / 8)
+            10 * (victim_val + promo_gain) - attacker_val + (cap_hist / 6) + (history_score / 8)
         } else if game.is_en_passant(m) {
             // The victim sits beside m.to, not on it, so the branch above scores a
             // real pawn capture as 0 and sorts it below every other capture.
@@ -665,7 +665,7 @@ impl StagedMoveGen {
                 .and_then(|row| row.get(crate::search::capto(PieceType::Pawn as usize, &m.to)))
                 .copied()
                 .unwrap_or(0);
-            10 * victim_val - attacker_val + (cap_hist / 4)
+            10 * victim_val - attacker_val + (cap_hist / 6)
         } else if let Some(pt) = m.promotion {
             // A quiet promotion has no victim, so the branch above never sees it
             // and it sorted at 0, below every capture; price it by what it wins.
