@@ -117,6 +117,51 @@ pub struct Tile {
     pub piece: [u8; 64],
 }
 
+/// Bitboards at the start of a `Tile`.
+const PLANES: usize = 12;
+const _: () = assert!(std::mem::offset_of!(Tile, type_mask_white) == 8 * PLANES);
+
+/// For every packed piece, which bitboards it is on: all ones or nothing.
+static PLANES_OF: [[u64; PLANES]; 256] = {
+    use crate::board::PieceType::{self, *};
+    const fn is(kind: u8, any: &[PieceType]) -> bool {
+        let mut i = 0;
+        while i < any.len() {
+            if any[i] as u8 == kind {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+    let mut t = [[0; PLANES]; 256];
+    let mut packed = 0;
+    while packed < 96 {
+        let (kind, color) = (packed as u8 & 31, packed as u8 >> 5);
+        let on = [
+            true,
+            color == PlayerColor::White as u8,
+            color == PlayerColor::Black as u8,
+            color == PlayerColor::Neutral as u8 && (kind == Void as u8 || kind == Obstacle as u8),
+            is(kind, &[Pawn]),
+            is(kind, &[Knight, Centaur]),
+            is(kind, &[Bishop]),
+            is(kind, &[Rook]),
+            is(kind, &[Queen, RoyalQueen]),
+            is(kind, &[King, RoyalCentaur]),
+            is(kind, &[Bishop, Queen, RoyalQueen, Archbishop, Amazon]),
+            is(kind, &[Rook, Queen, RoyalQueen, Chancellor, Amazon]),
+        ];
+        let mut k = 0;
+        while k < PLANES {
+            t[packed][k] = if on[k] { !0 } else { 0 };
+            k += 1;
+        }
+        packed += 1;
+    }
+    t
+};
+
 impl Default for Tile {
     fn default() -> Self {
         Tile {
@@ -152,70 +197,25 @@ impl Tile {
         self.occ_all == 0
     }
 
-    /// Set a piece at local index.
-    /// Updates all piece-type specific bitboards for efficient move generation.
+    /// The bitboards as one array, in the order of the fields.
+    #[inline(always)]
+    fn planes(&mut self) -> &mut [u64; PLANES] {
+        // SAFETY: `repr(C)` puts the PLANES bitboards first, without gaps.
+        unsafe { &mut *(self as *mut Tile as *mut [u64; PLANES]) }
+    }
+
+    /// Puts a piece on a local index, in place of whatever stood there.
     #[inline]
     pub fn set_piece(&mut self, idx: usize, piece: Piece) {
-        use crate::board::PieceType;
-
         let bit = 1u64 << idx;
-        let type_bit = 1u32 << (piece.piece_type() as u8);
-        self.occ_all |= bit;
+        let on = &PLANES_OF[piece.packed() as usize];
+        for (plane, &on) in self.planes().iter_mut().zip(on) {
+            *plane = *plane & !bit | on & bit;
+        }
         self.piece[idx] = piece.packed();
-
-        // Color bitboards + type masks
-        match piece.color() {
-            PlayerColor::White => {
-                self.occ_white |= bit;
-                self.type_mask_white |= type_bit;
-            }
-            PlayerColor::Black => {
-                self.occ_black |= bit;
-                self.type_mask_black |= type_bit;
-            }
-            PlayerColor::Neutral => {
-                if piece.piece_type().is_neutral_type() {
-                    self.occ_void |= bit;
-                }
-            }
-        }
-
-        // Per-piece-type bitboards
-        match piece.piece_type() {
-            PieceType::Pawn => self.occ_pawns |= bit,
-            PieceType::Knight => self.occ_knights |= bit,
-            PieceType::Bishop => {
-                self.occ_bishops |= bit;
-                self.occ_diag_sliders |= bit;
-            }
-            PieceType::Rook => {
-                self.occ_rooks |= bit;
-                self.occ_ortho_sliders |= bit;
-            }
-            PieceType::Queen | PieceType::RoyalQueen => {
-                self.occ_queens |= bit;
-                self.occ_diag_sliders |= bit;
-                self.occ_ortho_sliders |= bit;
-            }
-            PieceType::King => self.occ_kings |= bit,
-            // Compound pieces
-            PieceType::Archbishop => {
-                self.occ_diag_sliders |= bit; // Bishop component
-            }
-            PieceType::Chancellor => {
-                self.occ_ortho_sliders |= bit; // Rook component
-            }
-            PieceType::Amazon => {
-                self.occ_diag_sliders |= bit;
-                self.occ_ortho_sliders |= bit;
-            }
-            // Royal pieces
-            PieceType::RoyalCentaur => self.occ_kings |= bit,
-            // Leapers that move like knights
-            PieceType::Centaur => self.occ_knights |= bit,
-            // Other pieces don't have standard bitboards
-            _ => {}
-        }
+        let type_bit = 1u32 << (piece.piece_type() as u8);
+        self.type_mask_white |= if on[1] != 0 { type_bit } else { 0 };
+        self.type_mask_black |= if on[2] != 0 { type_bit } else { 0 };
     }
 
     /// Removes the piece at a local index and returns its old packed code, clearing
@@ -224,23 +224,12 @@ impl Tile {
     pub fn remove_piece(&mut self, idx: usize) -> u8 {
         let bit = 1u64 << idx;
         let old_packed = self.piece[idx];
-
         if old_packed != 0 {
-            self.occ_all &= !bit;
-            self.occ_white &= !bit;
-            self.occ_black &= !bit;
-            self.occ_void &= !bit;
-            self.occ_pawns &= !bit;
-            self.occ_knights &= !bit;
-            self.occ_bishops &= !bit;
-            self.occ_rooks &= !bit;
-            self.occ_queens &= !bit;
-            self.occ_kings &= !bit;
-            self.occ_diag_sliders &= !bit;
-            self.occ_ortho_sliders &= !bit;
+            for plane in self.planes() {
+                *plane &= !bit;
+            }
             self.piece[idx] = 0;
         }
-
         old_packed
     }
 

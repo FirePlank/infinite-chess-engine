@@ -2828,15 +2828,9 @@ fn compute_attack_bonus_optimized(
 /// Congestion units for the two opposite rays sharing one spatial line: an own
 /// blocker one step out counts double what one two steps out does.
 #[inline]
-fn line_congestion(line: Option<&crate::moves::SpatialLine>, key: i64, own: PlayerColor) -> i32 {
+fn line_congestion(line: Option<crate::lines::Line<'_>>, key: i64, own: PlayerColor) -> i32 {
     let Some(l) = line else { return 0 };
-    let (coords, pieces) = l.slices();
-    // Lines hold a handful of pieces, where a scan beats the branchy binary search.
-    let i = if coords.len() <= 16 {
-        coords.iter().take_while(|&&c| c < key).count()
-    } else {
-        coords.partition_point(|&c| c < key)
-    };
+    let (above, below) = l.neighbors(key);
     let mut units = 0;
     // An enemy pawn walls a ray as surely as an own piece (usually defended, and
     // capturing it doesn't open the line). Own pieces can step aside, so they
@@ -2853,22 +2847,16 @@ fn line_congestion(line: Option<&crate::moves::SpatialLine>, key: i64, own: Play
             0
         }
     };
-    if i + 1 < coords.len() {
-        let d = coords[i + 1] - key;
+    for (c, packed) in [above, below].into_iter().flatten() {
+        let d = (c - key).abs();
         if d <= 2 {
-            units += wall_units(Piece::from_packed(pieces[i + 1]), d);
-        }
-    }
-    if i > 0 {
-        let d = key - coords[i - 1];
-        if d <= 2 {
-            units += wall_units(Piece::from_packed(pieces[i - 1]), d);
+            units += wall_units(Piece::from_packed(packed), d);
         }
     }
     units
 }
 
-/// `line_congestion` from the two neighbours `SpatialLine::neighbors` returns for a
+/// `line_congestion` from the two neighbours `Line::neighbors` returns for a
 /// piece standing on the line, which the main eval loop already holds for sliders.
 #[inline]
 fn ends_congestion(
@@ -4862,10 +4850,7 @@ pub fn is_clear_line_between_fast(
             } else {
                 (to.x, from.x)
             };
-            // Binary search for first piece with x > min_x
-            let start = row.coords.partition_point(|x| *x <= min_x);
-            // Check if any piece exists before max_x
-            if start < row.len() && row.coords[start] < max_x {
+            if row.find_nearest(min_x, 1).is_some_and(|(c, _)| c < max_x) {
                 return false;
             }
         }
@@ -4880,10 +4865,7 @@ pub fn is_clear_line_between_fast(
             } else {
                 (to.y, from.y)
             };
-            // Binary search for first piece with y > min_y
-            let start = col.coords.partition_point(|y| *y <= min_y);
-            // Check if any piece exists before max_y
-            if start < col.len() && col.coords[start] < max_y {
+            if col.find_nearest(min_y, 1).is_some_and(|(c, _)| c < max_y) {
                 return false;
             }
         }
@@ -4899,8 +4881,7 @@ pub fn is_clear_line_between_fast(
             } else {
                 (to.x, from.x)
             };
-            let start = diag.coords.partition_point(|x| *x <= min_x);
-            if start < diag.len() && diag.coords[start] < max_x {
+            if diag.find_nearest(min_x, 1).is_some_and(|(c, _)| c < max_x) {
                 return false;
             }
         }
@@ -4915,8 +4896,7 @@ pub fn is_clear_line_between_fast(
         } else {
             (to.x, from.x)
         };
-        let start = diag.coords.partition_point(|x| *x <= min_x);
-        if start < diag.len() && diag.coords[start] < max_x {
+        if diag.find_nearest(min_x, 1).is_some_and(|(c, _)| c < max_x) {
             return false;
         }
     }

@@ -7,6 +7,7 @@ pub mod compression;
 pub mod eval_net;
 pub mod evaluation;
 pub mod game;
+pub mod lines;
 pub mod moves;
 pub mod rights;
 pub mod search;

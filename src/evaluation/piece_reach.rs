@@ -37,36 +37,34 @@ pub(crate) fn evaluate_huygen_reach(
 
     // First piece at a prime distance along one direction, or None if the ray
     // reaches nothing within the scan bound.
-    let first_prime_hit = |line: Option<&crate::moves::SpatialLine>,
-                           self_coord: i64,
-                           forward: bool|
-     -> Option<Piece> {
-        let l = line?;
-        let n = l.coords.len();
-        let mut i = 0usize;
-        while i < n {
-            // Ascending for the forward ray, descending for the backward one, so
-            // the first prime-distance occupant found is the nearest.
-            let idx = if forward { i } else { n - 1 - i };
-            i += 1;
-            let c = l.coords[idx];
-            let d = if forward {
-                c - self_coord
-            } else {
-                self_coord - c
-            };
-            if d <= 0 {
-                continue;
+    let first_prime_hit =
+        |line: Option<crate::lines::Line<'_>>, self_coord: i64, forward: bool| -> Option<Piece> {
+            let l = line?.list();
+            let n = l.coords().len();
+            let mut i = 0usize;
+            while i < n {
+                // Ascending for the forward ray, descending for the backward one, so
+                // the first prime-distance occupant found is the nearest.
+                let idx = if forward { i } else { n - 1 - i };
+                i += 1;
+                let c = l.coords()[idx];
+                let d = if forward {
+                    c - self_coord
+                } else {
+                    self_coord - c
+                };
+                if d <= 0 {
+                    continue;
+                }
+                if d > HUYGEN_SCAN_MAX {
+                    break;
+                }
+                if crate::utils::is_prime_fast(d) {
+                    return Some(Piece::from_packed(l.pieces()[idx]));
+                }
             }
-            if d > HUYGEN_SCAN_MAX {
-                break;
-            }
-            if crate::utils::is_prime_fast(d) {
-                return Some(Piece::from_packed(l.pieces[idx]));
-            }
-        }
-        None
-    };
+            None
+        };
 
     let mut score_hit = |hit: Option<Piece>| {
         let Some(victim) = hit else { return };

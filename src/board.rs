@@ -505,29 +505,11 @@ impl Board {
         let idx = local_index(x, y);
         let tile = self.tiles.get_or_create(cx, cy);
 
-        // Check if we are overwriting an existing piece
-        let old_piece = tile.get_piece(idx);
-
-        // Clear every plane for this square so a replaced piece (e.g. a
-        // capture victim) leaves no stale type bits behind.
-        let bit = 1u64 << idx;
-        tile.occ_all &= !bit;
-        tile.occ_white &= !bit;
-        tile.occ_black &= !bit;
-        tile.occ_void &= !bit;
-        tile.occ_pawns &= !bit;
-        tile.occ_knights &= !bit;
-        tile.occ_bishops &= !bit;
-        tile.occ_rooks &= !bit;
-        tile.occ_queens &= !bit;
-        tile.occ_kings &= !bit;
-        tile.occ_diag_sliders &= !bit;
-        tile.occ_ortho_sliders &= !bit;
-
+        let was_empty = tile.occ_all >> idx & 1 == 0;
         tile.set_piece(idx, piece);
 
         // Update count
-        if old_piece.is_none() {
+        if was_empty {
             self.piece_count += 1;
         }
     }
