@@ -3402,18 +3402,24 @@ pub(super) fn safe_check_units(
         let (bd, _, bc, _) = king_rays[slot];
         t < bd || (t == bd && bc == us)
     };
+    // The piece asked about last, which is asked about again for its other squares.
+    let asked = std::cell::Cell::new(((i64::MIN, i64::MIN), 0));
     let slides_to = |px: i64, py: i64, sx: i64, sy: i64| -> bool {
+        if asked.get().0 != (px, py) {
+            asked.set(((px, py), idx.id_at(px, py)));
+        }
+        let id = asked.get().1;
         let (dx, dy) = ((sx - px).signum(), (sy - py).signum());
-        let (line, from, to, step) = if dx == 0 {
-            (idx.cols.get(&px), py, sy, dy)
+        let ((up, down), from, to, step) = if dx == 0 {
+            (idx.cols.beside(id, px, py), py, sy, dy)
         } else if dy == 0 {
-            (idx.rows.get(&py), px, sx, dx)
+            (idx.rows.beside(id, py, px), px, sx, dx)
         } else if dx == dy {
-            (idx.diag1.get(&(px - py)), px, sx, dx)
+            (idx.diag1.beside(id, px - py, px), px, sx, dx)
         } else {
-            (idx.diag2.get(&(px + py)), px, sx, dx)
+            (idx.diag2.beside(id, px + py, px), px, sx, dx)
         };
-        match line.and_then(|l| l.find_nearest(from, step)) {
+        match if step > 0 { up } else { down } {
             None => true,
             Some((c, packed)) => {
                 let (d, t) = ((c - from).abs(), (to - from).abs());

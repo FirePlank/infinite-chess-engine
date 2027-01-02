@@ -117,6 +117,10 @@ fn ring_hits(game: &GameState, piece: Piece, from: (i64, i64), king: (i64, i64),
     if matches_mask(pt, DIAG_MASK) {
         lines |= u8::from(near(vx - vy, 2)) << 2 | u8::from(near(vx + vy, 2)) << 3;
     }
+    if lines == 0 {
+        return mask;
+    }
+    let id = idx.id_at(from.0, from.1);
     // Every line through the ring that the piece stands on.
     while lines != 0 {
         let k = lines.trailing_zeros() as usize;
@@ -132,12 +136,13 @@ fn ring_hits(game: &GameState, piece: Piece, from: (i64, i64), king: (i64, i64),
         if (on[0] | on[1] | on[2]) & want == 0 {
             continue;
         }
-        let line = match k {
-            0 => idx.cols.get(&from.0),
-            1 => idx.rows.get(&from.1),
-            2 => idx.diag1.get(&(from.0 - from.1)),
-            _ => idx.diag2.get(&(from.0 + from.1)),
+        let (lines, key) = match k {
+            0 => (&idx.cols, from.0),
+            1 => (&idx.rows, from.1),
+            2 => (&idx.diag1, from.0 - from.1),
+            _ => (&idx.diag2, from.0 + from.1),
         };
+        let beside = lines.beside(id, key, start);
         let (dx, dy) = [(0, 1), (1, 0), (1, 1), (1, -1)][k];
         for way in [1, -1] {
             // The ring squares are `last` - 2 to `last` steps away.
@@ -146,8 +151,9 @@ fn ring_hits(game: &GameState, piece: Piece, from: (i64, i64), king: (i64, i64),
                 continue;
             }
             // How far the piece sees this way.
-            let (mut at, mut end) = (start, last);
-            while let Some((next, _)) = line.and_then(|l| l.find_nearest(at, way)) {
+            let mut end = last;
+            let mut ahead = if way > 0 { beside.0 } else { beside.1 };
+            while let Some((next, _)) = ahead {
                 let d = (next - start) * way;
                 if d >= last {
                     break;
@@ -157,7 +163,7 @@ fn ring_hits(game: &GameState, piece: Piece, from: (i64, i64), king: (i64, i64),
                     end = d;
                     break;
                 }
-                at = next;
+                ahead = lines.get(&key).and_then(|l| l.find_nearest(next, way));
             }
             for (t, squares) in on.iter().enumerate() {
                 let d = last - 2 + if way > 0 { t as i64 } else { 2 - t as i64 };
