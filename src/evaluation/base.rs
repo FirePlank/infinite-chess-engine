@@ -322,6 +322,7 @@ pub(crate) fn king_rays_from_indices(
 ) -> (KingRays, bool) {
     let mut rays = [EMPTY_RAY; 8];
     let mut ring = false;
+    let id = indices.id_at(kx, ky);
     let mut put = |slot: usize, along: i64, end: crate::moves::LineEnd, base: i64| {
         if let Some((coord, packed)) = end {
             let p = Piece::from_packed(packed);
@@ -339,23 +340,23 @@ pub(crate) fn king_rays_from_indices(
             let _ = along;
         }
     };
-    if let Some(l) = indices.rows.get(&ky) {
-        let (f, b) = l.neighbors(kx);
+    {
+        let (f, b) = indices.rows.beside(id, ky, kx);
         put(4, 0, f, kx);
         put(5, 0, b, kx);
     }
-    if let Some(l) = indices.cols.get(&kx) {
-        let (f, b) = l.neighbors(ky);
+    {
+        let (f, b) = indices.cols.beside(id, kx, ky);
         put(6, 0, f, ky);
         put(7, 0, b, ky);
     }
-    if let Some(l) = indices.diag1.get(&(kx - ky)) {
-        let (f, b) = l.neighbors(kx);
+    {
+        let (f, b) = indices.diag1.beside(id, kx - ky, kx);
         put(0, 0, f, kx);
         put(3, 0, b, kx);
     }
-    if let Some(l) = indices.diag2.get(&(kx + ky)) {
-        let (f, b) = l.neighbors(kx);
+    {
+        let (f, b) = indices.diag2.beside(id, kx + ky, kx);
         put(1, 0, f, kx);
         put(2, 0, b, kx);
     }
@@ -428,23 +429,24 @@ pub(crate) fn king_rays_with_tactics(
                 tac[2] += 1;
             }
         };
-    if let Some(l) = indices.rows.get(&ky) {
-        let (f, f2, b, b2) = l.neighbors2(kx);
+    let id = indices.id_at(kx, ky);
+    {
+        let [f, f2, b, b2] = indices.rows.beside2(id, ky, kx);
         put(4, f, f2, kx);
         put(5, b, b2, kx);
     }
-    if let Some(l) = indices.cols.get(&kx) {
-        let (f, f2, b, b2) = l.neighbors2(ky);
+    {
+        let [f, f2, b, b2] = indices.cols.beside2(id, kx, ky);
         put(6, f, f2, ky);
         put(7, b, b2, ky);
     }
-    if let Some(l) = indices.diag1.get(&(kx - ky)) {
-        let (f, f2, b, b2) = l.neighbors2(kx);
+    {
+        let [f, f2, b, b2] = indices.diag1.beside2(id, kx - ky, kx);
         put(0, f, f2, kx);
         put(3, b, b2, kx);
     }
-    if let Some(l) = indices.diag2.get(&(kx + ky)) {
-        let (f, f2, b, b2) = l.neighbors2(kx);
+    {
+        let [f, f2, b, b2] = indices.diag2.beside2(id, kx + ky, kx);
         put(1, f, f2, kx);
         put(2, b, b2, kx);
     }

@@ -76,8 +76,34 @@ thread_local! {
     static QUIET_BUF: std::cell::RefCell<MoveList> = std::cell::RefCell::new(MoveList::new());
 }
 
+thread_local! {
+    /// Key lists of finished pickers, for the next ones.
+    static QUIET_VECS: std::cell::RefCell<Vec<Vec<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Sorts a quiet by falling score, then by place; the place is its index in `moves`.
+#[inline(always)]
+fn quiet_key(score: i32, place: u16) -> u64 {
+    (i32::MAX.wrapping_sub(score) as u32 as u64) << 16 | place as u64
+}
+
+#[inline(always)]
+fn key_score(key: u64) -> i32 {
+    i32::MAX.wrapping_sub((key >> 16) as i32)
+}
+
 impl Drop for StagedMoveGen {
     fn drop(&mut self) {
+        let mut keys = std::mem::take(&mut self.quiets);
+        if keys.capacity() > 0 {
+            keys.clear();
+            QUIET_VECS.with(|p| {
+                let mut p = p.borrow_mut();
+                if p.len() < 64 {
+                    p.push(keys);
+                }
+            });
+        }
         let mut v = std::mem::take(&mut self.moves);
         if v.capacity() > 0 {
             v.clear();
@@ -100,8 +126,10 @@ pub struct StagedMoveGen {
     moves: Vec<ScoredMove>,
     cur: usize,
     end_bad_captures: usize,
-    /// The quiets from the first to the second have their full score, best first; those from
-    /// the second on lack the attack bonus.
+    /// The quiets as `quiet_key`s, which sort far faster than the moves. Those from the first
+    /// index to the second have their full score, best first; those from the second on lack
+    /// the attack bonus.
+    quiets: Vec<u64>,
     ready_quiet: usize,
     next_quiet: usize,
     cached_gives_check: Option<bool>,
@@ -273,6 +301,9 @@ impl StagedMoveGen {
                 .unwrap_or_else(|| Vec::with_capacity(64)),
             cur: 0,
             end_bad_captures: 0,
+            quiets: QUIET_VECS
+                .with(|p| p.borrow_mut().pop())
+                .unwrap_or_default(),
             ready_quiet: 0,
             next_quiet: 0,
             cached_gives_check: None,
@@ -684,26 +715,30 @@ impl StagedMoveGen {
     /// most, so only moves that could be the best with all of it are asked for theirs.
     fn best_quiet(&mut self, game: &GameState, above: i32) -> Option<ScoredMove> {
         let most = if self.depth >= 2 { MAX_ATTACK } else { 0 };
-        while self.next_quiet < self.end_generated {
-            let mut sm = self.moves[self.next_quiet];
-            let ready = &self.moves[self.ready_quiet..self.next_quiet];
-            let could = sm.score.saturating_add(most);
-            if could <= above || ready.first().is_some_and(|r| could < r.score) {
+        while let Some(&key) = self.quiets.get(self.next_quiet) {
+            let could = key_score(key).saturating_add(most);
+            let ready = &self.quiets[self.ready_quiet..self.next_quiet];
+            if could <= above || ready.first().is_some_and(|&r| could < key_score(r)) {
                 break;
             }
-            if most > 0 && sm.gives_check.is_some() {
-                sm.score += self.attack_bonus(game, &sm.m);
+            let place = key as u16;
+            let mut key = key;
+            if most > 0 && self.moves[place as usize].gives_check.is_some() {
+                let bonus = self.attack_bonus(game, &self.moves[place as usize].m);
+                let sm = &mut self.moves[place as usize];
+                sm.score += bonus;
+                key = quiet_key(sm.score, place);
             }
-            let at =
-                self.ready_quiet + ready.partition_point(|r| (r.score, sm.nr) > (sm.score, r.nr));
-            self.moves.copy_within(at..self.next_quiet, at + 1);
-            self.moves[at] = sm;
+            let ready = &self.quiets[self.ready_quiet..self.next_quiet];
+            let at = self.ready_quiet + ready.partition_point(|&r| r < key);
+            self.quiets.copy_within(at..self.next_quiet, at + 1);
+            self.quiets[at] = key;
             self.next_quiet += 1;
         }
-        let best = self.moves[self.ready_quiet..self.next_quiet].first()?;
-        (best.score > above).then(|| {
+        let &best = self.quiets[self.ready_quiet..self.next_quiet].first()?;
+        (key_score(best) > above).then(|| {
             self.ready_quiet += 1;
-            *best
+            self.moves[best as u16 as usize]
         })
     }
 
@@ -1446,11 +1481,9 @@ impl StagedMoveGen {
 
                     self.generate_quiets(game, searcher);
                     self.end_generated = self.moves.len();
-
-                    self.moves[quiet_start..]
-                        .sort_unstable_by_key(|q| (std::cmp::Reverse(q.score), q.nr));
-                    self.ready_quiet = quiet_start;
-                    self.next_quiet = quiet_start;
+                    let generated = self.moves[quiet_start..].iter();
+                    (self.quiets).extend(generated.map(|q| quiet_key(q.score, q.nr)));
+                    self.quiets.sort_unstable();
                     self.stage = MoveStage::GoodQuiet;
                 }
 
@@ -1606,7 +1639,11 @@ impl Discoverers {
             let (tx, ty) = (m.to.x - kx, m.to.y - ky);
             let on_line = tx * dy == ty * dx;
             let steps = if dx != 0 { tx * dx } else { ty * dy };
-            let span = if dx != 0 { (sx - kx) * dx } else { (sy - ky) * dy };
+            let span = if dx != 0 {
+                (sx - kx) * dx
+            } else {
+                (sy - ky) * dy
+            };
             !(on_line && 0 < steps && steps < span)
         })
     }

@@ -1092,6 +1092,56 @@ pub fn get_pseudo_legal_moves(board: &Board, turn: PlayerColor, ctx: &MoveGenCon
     moves
 }
 
+/// Those of `pawns` on a tile that can neither take something nor be near promotion, as far
+/// as the tile itself shows.
+#[inline(always)]
+fn idle_pawns(
+    tile: &crate::tiles::Tile,
+    pawns: u64,
+    cy: i64,
+    is_white: bool,
+    rules: &GameRules,
+) -> u64 {
+    const FIRST_FILE: u64 = 0x0101_0101_0101_0101;
+    const LAST_FILE: u64 = FIRST_FILE << 7;
+    const FIRST_RANK: u64 = 0xFF;
+    if pawns == 0 {
+        return 0;
+    }
+    let (ahead, last_rank, ranks) = if is_white {
+        let hit = tile.occ_all >> 7 | tile.occ_all >> 9;
+        (hit, FIRST_RANK << 56, &rules.promotion_ranks.white)
+    } else {
+        let hit = tile.occ_all << 7 | tile.occ_all << 9;
+        (hit, FIRST_RANK, &rules.promotion_ranks.black)
+    };
+    let mut busy = ahead | FIRST_FILE | LAST_FILE | last_rank;
+    for &r in ranks {
+        for steps in 1..=2 {
+            let y = if is_white { r - steps } else { r + steps };
+            if y >> 3 == cy {
+                busy |= FIRST_RANK << (8 * (y & 7));
+            }
+        }
+    }
+    pawns & !busy
+}
+
+/// Whether anything but an own piece stands on the squares `masks` marks around `from`.
+#[inline(always)]
+fn meets_another(
+    board: &Board,
+    from: &Coordinate,
+    masks: &[[u64; 9]; 64],
+    own: PlayerColor,
+) -> bool {
+    let masks = &masks[crate::tiles::local_index(from.x, from.y)];
+    let tiles = board.get_neighborhood(from.x, from.y);
+    tiles.iter().zip(masks).any(|(tile, &mask)| {
+        mask != 0 && tile.is_some_and(|t| t.occ_all & !t.occ_for_color(own) & mask != 0)
+    })
+}
+
 /// Generate only capturing moves for quiescence search when the side to move is **not** in check.
 /// This avoids generating and then filtering thousands of quiet moves.
 pub fn get_quiescence_captures(
@@ -1118,6 +1168,9 @@ pub fn get_quiescence_captures(
         }
 
         let mut bits = occ;
+        if ctx.en_passant.is_none() {
+            bits &= !idle_pawns(tile, occ & tile.occ_pawns, cy, is_white, ctx.game_rules);
+        }
         while bits != 0 {
             let idx = bits.trailing_zeros() as usize;
             bits &= bits - 1;
@@ -1171,15 +1224,16 @@ pub(crate) fn best_capture_victim(
         };
 
     let lines = |ortho: bool, diag: bool, best_v: &mut i32, best_sq: &mut Option<Coordinate>| {
+        let id = indices.id_at(from.x, from.y);
         if ortho {
-            if let Some(l) = indices.rows.get(&from.y) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.rows.beside(id, from.y, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, from.y, Piece::from_packed(e.1), best_v, best_sq);
                 }
             }
-            if let Some(l) = indices.cols.get(&from.x) {
-                let (f, b) = l.neighbors(from.y);
+            {
+                let (f, b) = indices.cols.beside(id, from.x, from.y);
                 for e in [f, b].into_iter().flatten() {
                     consider(from.x, e.0, Piece::from_packed(e.1), best_v, best_sq);
                 }
@@ -1187,15 +1241,15 @@ pub(crate) fn best_capture_victim(
         }
         if diag {
             let k1 = from.x - from.y;
-            if let Some(l) = indices.diag1.get(&k1) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.diag1.beside(id, k1, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, e.0 - k1, Piece::from_packed(e.1), best_v, best_sq);
                 }
             }
             let k2 = from.x + from.y;
-            if let Some(l) = indices.diag2.get(&k2) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.diag2.beside(id, k2, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, k2 - e.0, Piece::from_packed(e.1), best_v, best_sq);
                 }
@@ -1268,6 +1322,8 @@ pub(crate) fn generate_captures_for_piece(
     let en_passant = ctx.en_passant;
     let game_rules = ctx.game_rules;
     let indices = ctx.indices;
+    use crate::tiles::masks::*;
+    let near = |masks: &[[u64; 9]; 64]| meets_another(board, from, masks, piece.color());
     match piece.piece_type() {
         PieceType::Void | PieceType::Obstacle => {}
 
@@ -1286,20 +1342,25 @@ pub(crate) fn generate_captures_for_piece(
         }
 
         // Knight-like leapers
+        PieceType::Knight if !near(&KNIGHT_MASKS) => {}
         PieceType::Knight => {
             generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
         }
+        PieceType::Camel if !near(&CAMEL_MASKS) => {}
         PieceType::Camel => {
             generate_leaper_moves_into(board, from, piece, 1, 3, MoveGenType::Captures, out);
         }
+        PieceType::Giraffe if !near(&GIRAFFE_MASKS) => {}
         PieceType::Giraffe => {
             generate_leaper_moves_into(board, from, piece, 1, 4, MoveGenType::Captures, out);
         }
+        PieceType::Zebra if !near(&ZEBRA_MASKS) => {}
         PieceType::Zebra => {
             generate_leaper_moves_into(board, from, piece, 2, 3, MoveGenType::Captures, out);
         }
 
         // King/Guard/Centaur/RoyalCentaur/Hawk: use compass moves, then filter captures
+        PieceType::King | PieceType::Guard if !near(&KING_MASKS) => {}
         PieceType::King | PieceType::Guard => {
             generate_compass_moves_into(board, from, piece, 1, MoveGenType::Captures, out);
         }
@@ -1307,6 +1368,7 @@ pub(crate) fn generate_captures_for_piece(
             generate_compass_moves_into(board, from, piece, 1, MoveGenType::Captures, out);
             generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
         }
+        PieceType::Hawk if !near(&HAWK_MASKS) => {}
         PieceType::Hawk => {
             generate_compass_moves_into(board, from, piece, 2, MoveGenType::Captures, out);
             generate_compass_moves_into(board, from, piece, 3, MoveGenType::Captures, out);
@@ -1326,18 +1388,24 @@ pub(crate) fn generate_captures_for_piece(
         PieceType::Chancellor => {
             // Rook + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 0), (0, 1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
         PieceType::Archbishop => {
             // Bishop + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 1), (1, -1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
         PieceType::Amazon => {
             // Queen + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 0), (0, 1)], indices, out);
             generate_sliding_capture_moves(board, from, piece, &[(1, 1), (1, -1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
 
         // Knightrider: sliding along knight vectors
@@ -1681,26 +1749,30 @@ pub fn is_square_attacked(
         }
     };
 
-    if let Some(l) = indices.rows.get(&target.y) {
-        let (f, b) = l.neighbors(target.x);
+    let id = match neighborhood[4] {
+        Some(t) if t.occ_all >> local_idx & 1 != 0 => indices.id_at(target.x, target.y),
+        _ => 0,
+    };
+    {
+        let (f, b) = indices.rows.beside(id, target.y, target.x);
         if hits(f, ORTHO_MASK) || hits(b, ORTHO_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.cols.get(&target.x) {
-        let (f, b) = l.neighbors(target.y);
+    {
+        let (f, b) = indices.cols.beside(id, target.x, target.y);
         if hits(f, ORTHO_MASK) || hits(b, ORTHO_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.diag1.get(&(target.x - target.y)) {
-        let (f, b) = l.neighbors(target.x);
+    {
+        let (f, b) = indices.diag1.beside(id, target.x - target.y, target.x);
         if hits(f, DIAG_MASK) || hits(b, DIAG_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.diag2.get(&(target.x + target.y)) {
-        let (f, b) = l.neighbors(target.x);
+    {
+        let (f, b) = indices.diag2.beside(id, target.x + target.y, target.x);
         if hits(f, DIAG_MASK) || hits(b, DIAG_MASK) {
             return true;
         }
@@ -2070,24 +2142,20 @@ pub fn generate_sliding_capture_moves(
 ) {
     let our_color = piece.color();
 
+    let id = indices.id_at(from.x, from.y);
     for &(dx_raw, dy_raw) in directions {
         if dx_raw == 0 && dy_raw == 0 {
             continue;
         }
-        // Both signs of a direction share one line, so it is fetched once.
-        let (line, along) = if dx_raw == 0 {
-            (indices.cols.get(&from.x), from.y)
+        let (fwd, back) = if dx_raw == 0 {
+            indices.cols.beside(id, from.x, from.y)
         } else if dy_raw == 0 {
-            (indices.rows.get(&from.y), from.x)
+            indices.rows.beside(id, from.y, from.x)
         } else if dx_raw == dy_raw {
-            (indices.diag1.get(&(from.x - from.y)), from.x)
+            (indices.diag1).beside(id, from.x - from.y, from.x)
         } else {
-            (indices.diag2.get(&(from.x + from.y)), from.x)
+            (indices.diag2).beside(id, from.x + from.y, from.x)
         };
-        let Some(line) = line else {
-            continue;
-        };
-        let (fwd, back) = line.neighbors(along);
         let step = if dx_raw == 0 { dy_raw } else { dx_raw };
         for sign in [1i64, -1i64] {
             let Some((c, packed)) = (if step * sign > 0 { fwd } else { back }) else {

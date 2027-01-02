@@ -265,11 +265,38 @@ impl Lines {
         (entry != NONE).then_some(Line { lines: self, entry })
     }
 
-    /// What stands next to a piece: (up, down).
+    /// What stands next to the square `coord` of line `key`: (up, down). `id` is the piece
+    /// on it, which makes this two reads, or 0.
     #[inline(always)]
-    pub fn beside(&self, id: Id) -> (LineEnd, LineEnd) {
-        let s = self.at(id);
-        (self.end(s.up), self.end(s.down))
+    pub fn beside(&self, id: Id, key: i64, coord: i64) -> (LineEnd, LineEnd) {
+        let (up, down) = self.ties(id, key, coord);
+        (self.end(up), self.end(down))
+    }
+
+    /// [`Self::beside`] plus the piece beyond each: (up, up2, down, down2).
+    #[inline(always)]
+    pub fn beside2(&self, id: Id, key: i64, coord: i64) -> [LineEnd; 4] {
+        let (up, down) = self.ties(id, key, coord);
+        // Nobody's neighbours are whatever was last written there.
+        let up2 = if up != NONE { self.at(up).up } else { NONE };
+        let down2 = if down != NONE {
+            self.at(down).down
+        } else {
+            NONE
+        };
+        [self.end(up), self.end(up2), self.end(down), self.end(down2)]
+    }
+
+    #[inline(always)]
+    fn ties(&self, id: Id, key: i64, coord: i64) -> Ties {
+        if id != NONE {
+            let s = self.at(id);
+            return (s.up, s.down);
+        }
+        match self.entry(key) {
+            NONE => (NONE, NONE),
+            n => self.around(n, coord),
+        }
     }
 
     #[inline(always)]

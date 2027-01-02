@@ -2081,8 +2081,23 @@ impl GameState {
         // COMPREHENSIVE CHECKER DETECTION (Sync with is_square_attacked)
         // Check all enemy pieces to see if they attack our king
         let indices = &self.spatial_indices;
+        // Most pieces are neither near the king nor on a line with it.
+        let may_hit = |x: i64, y: i64, p: &Piece| {
+            use crate::attacks::{DIAG_MASK, ORTHO_MASK, matches_mask};
+            let (dx, dy) = (x.wrapping_sub(king_sq.x), y.wrapping_sub(king_sq.y));
+            let near = |d: i64| (-4..=4).contains(&d);
+            let pt = p.piece_type();
+            (near(dx) && near(dy))
+                || matches!(
+                    pt,
+                    PieceType::Knightrider | PieceType::Rose | PieceType::Huygen
+                )
+                || matches_mask(pt, ORTHO_MASK) && (dx == 0 || dy == 0)
+                || matches_mask(pt, DIAG_MASK) && (dx == dy || dx == dy.wrapping_neg())
+        };
         for (ax, ay, p) in self.board.iter_colored() {
             if p.color() == their_color
+                && may_hit(ax, ay, &p)
                 && crate::moves::is_piece_attacking_square(
                     &self.board,
                     &p,
@@ -2327,6 +2342,25 @@ impl GameState {
 
             let can_ortho = is_ortho_slider(pt);
             let can_diag = is_diag_slider(pt);
+            // Answers lie between the king and the checker, unless a rose gives the check;
+            // whoever walks or leaps has to be close to get there.
+            let far_mover = can_ortho
+                || can_diag
+                || matches!(
+                    pt,
+                    PieceType::Knightrider | PieceType::Rose | PieceType::Huygen
+                );
+            if !far_mover && !is_nonlinear_checker {
+                const REACH: i64 = 4;
+                let outside = |v: i64, a: i64, b: i64| {
+                    v < a.min(b).saturating_sub(REACH) || v > a.max(b).saturating_add(REACH)
+                };
+                if outside(from.x, king_sq.x, checker_sq.x)
+                    || outside(from.y, king_sq.y, checker_sq.y)
+                {
+                    return;
+                }
+            }
             let can_knight = attacks_like_knight(pt);
             let can_king = attacks_like_king(pt);
 
