@@ -627,10 +627,72 @@ impl Nnue {
 /// Trained weights; an empty file means no NNUE.
 static NNUE_BYTES: &[u8] = include_bytes!("nnue.bin");
 
+/// A bit of a pair's seed: does the `+` side get direction `i`?
+fn drawn(seed: u64, i: usize) -> bool {
+    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) & 1 == 1
+}
+
+/// The net with the directions of dirs.bin this side plays with.
+fn mixed(net: &[u8]) -> Vec<u8> {
+    let d: &[u8] = include_bytes!("dirs.bin");
+    let u = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let (k, secs) = (u(0), u(4));
+    let on: Vec<bool> = if let Ok(v) = std::env::var("DIRS") {
+        let l: Vec<usize> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+        (0..k).map(|i| l.contains(&i)).collect()
+    } else if let Some((seed, side)) = std::env::var("TUNE").ok().as_deref().and_then(|v| v.split_once(':')) {
+        let seed: u64 = seed.parse().expect("seed");
+        let pick = (usize::from(drawn(seed, 0)) + 2 * usize::from(drawn(seed, 1)) + 4 * usize::from(drawn(seed, 2))) % k;
+        (0..k).map(|i| side == "+" && i == pick).collect()
+    } else {
+        vec![false; k]
+    };
+    let mut net = net.to_vec();
+    if !on.contains(&true) {
+        return net;
+    }
+    let per: usize = (0..secs).map(|j| 4 + u(8 + 16 * j + 4)).sum();
+    let mut inside = 0;
+    for j in 0..secs {
+        let h = 8 + 16 * j;
+        let (at, len, width, lim) = (u(h), u(h + 4), u(h + 8), u(h + 12) as f64);
+        let mut add = vec![0f64; len];
+        for i in (0..k).filter(|&i| on[i]) {
+            let b = 8 + 16 * secs + i * per + inside;
+            let scale = f32::from_le_bytes(d[b..b + 4].try_into().unwrap()) as f64;
+            for (a, &v) in add.iter_mut().zip(&d[b + 4..b + 4 + len]) {
+                *a += scale * v as i8 as f64;
+            }
+        }
+        inside += 4 + len;
+        for (n, a) in add.iter().enumerate() {
+            let p = at + n * width;
+            if width == 2 {
+                let v = i16::from_le_bytes([net[p], net[p + 1]]) as f64 + a;
+                net[p..p + 2].copy_from_slice(&(v.round().clamp(-lim, lim) as i16).to_le_bytes());
+            } else {
+                let v = i32::from_le_bytes(net[p..p + 4].try_into().unwrap()) as f64 + a;
+                net[p..p + 4].copy_from_slice(&(v.round().clamp(-lim, lim) as i32).to_le_bytes());
+            }
+        }
+    }
+    net
+}
+
 fn load(id: u8, name: &str, bytes: &[u8]) -> Option<Nnue> {
     if bytes.is_empty() || super::killed() {
         return None;
     }
+    let own;
+    let bytes: &[u8] = if id == 0 {
+        own = mixed(bytes);
+        &own
+    } else {
+        bytes
+    };
     Nnue::from_bytes(id, bytes)
         .inspect_err(|e| eprintln!("{name} rejected: {e}"))
         .ok()
