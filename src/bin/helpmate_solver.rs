@@ -840,7 +840,7 @@ impl HelpmateSolver {
                 let max_x = target_pos.x + threshold;
 
                 // Use binary search to find starting index
-                let start_idx = row.coords.partition_point(|x| *x < min_x);
+                let start_idx = row.list().coords().partition_point(|x| *x < min_x);
 
                 for (x, packed) in row.iter().skip(start_idx) {
                     if x > max_x {

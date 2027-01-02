@@ -105,30 +105,33 @@ pub fn gather(game: &GameState, fc: &mut FeatureCollector) {
                     n.bishops[c] += 1;
                     shades[c][((x + y) % 2 != 0) as usize] = true;
                 }
-                // Both ends of a line share one binary search.
+                if !is_ortho_slider(pt) && !is_diag_slider(pt) {
+                    continue;
+                }
+                let id = indices.id_at(x, y);
                 if is_ortho_slider(pt) {
-                    if let Some(l) = indices.rows.get(&y) {
-                        let (f, b) = l.neighbors(x);
+                    {
+                        let (f, b) = indices.rows.beside(id, y, x);
                         sliders.add(own, x, f);
                         sliders.add(own, x, b);
                         fc.slider_hits(own, pt, [f, b], |c| (c, y));
                     }
-                    if let Some(l) = indices.cols.get(&x) {
-                        let (f, b) = l.neighbors(y);
+                    {
+                        let (f, b) = indices.cols.beside(id, x, y);
                         sliders.add(own, y, f);
                         sliders.add(own, y, b);
                         fc.slider_hits(own, pt, [f, b], |c| (x, c));
                     }
                 }
                 if is_diag_slider(pt) {
-                    if let Some(l) = indices.diag1.get(&(x - y)) {
-                        let (f, b) = l.neighbors(x);
+                    {
+                        let (f, b) = indices.diag1.beside(id, x - y, x);
                         sliders.add(own, x, f);
                         sliders.add(own, x, b);
                         fc.slider_hits(own, pt, [f, b], |c| (c, c - (x - y)));
                     }
-                    if let Some(l) = indices.diag2.get(&(x + y)) {
-                        let (f, b) = l.neighbors(x);
+                    {
+                        let (f, b) = indices.diag2.beside(id, x + y, x);
                         sliders.add(own, x, f);
                         sliders.add(own, x, b);
                         fc.slider_hits(own, pt, [f, b], |c| (c, x + y - c));

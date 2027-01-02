@@ -292,38 +292,31 @@ pub(crate) fn static_exchange_eval_impl(game: &GameState, m: &Move, floor: i32) 
     };
     let riders = game.spatial_indices.has_knightrider;
     let rays = if riders[0] || riders[1] { 16 } else { 8 };
+    let id = idx.id_at(target_x, target_y);
     for (r, &(dx, dy)) in RAY_DIRS[..rays].iter().enumerate() {
         let mut found_pos: Option<(i64, i64, Piece)> = None;
 
         if r < 8 {
             match r {
                 0 => {
-                    if let Some(l) = idx.rows.get(&target_y) {
-                        let (f, b) = l.neighbors(target_x);
-                        slider_first[0] = at(f, &|c| (c, target_y));
-                        slider_first[1] = at(b, &|c| (c, target_y));
-                    }
+                    let (f, b) = idx.rows.beside(id, target_y, target_x);
+                    slider_first[0] = at(f, &|c| (c, target_y));
+                    slider_first[1] = at(b, &|c| (c, target_y));
                 }
                 2 => {
-                    if let Some(l) = idx.cols.get(&target_x) {
-                        let (f, b) = l.neighbors(target_y);
-                        slider_first[2] = at(f, &|c| (target_x, c));
-                        slider_first[3] = at(b, &|c| (target_x, c));
-                    }
+                    let (f, b) = idx.cols.beside(id, target_x, target_y);
+                    slider_first[2] = at(f, &|c| (target_x, c));
+                    slider_first[3] = at(b, &|c| (target_x, c));
                 }
                 4 => {
-                    if let Some(l) = idx.diag1.get(&k1) {
-                        let (f, b) = l.neighbors(target_x);
-                        slider_first[4] = at(f, &|c| (c, c - k1));
-                        slider_first[7] = at(b, &|c| (c, c - k1));
-                    }
+                    let (f, b) = idx.diag1.beside(id, k1, target_x);
+                    slider_first[4] = at(f, &|c| (c, c - k1));
+                    slider_first[7] = at(b, &|c| (c, c - k1));
                 }
                 5 => {
-                    if let Some(l) = idx.diag2.get(&k2) {
-                        let (f, b) = l.neighbors(target_x);
-                        slider_first[5] = at(f, &|c| (c, k2 - c));
-                        slider_first[6] = at(b, &|c| (c, k2 - c));
-                    }
+                    let (f, b) = idx.diag2.beside(id, k2, target_x);
+                    slider_first[5] = at(f, &|c| (c, k2 - c));
+                    slider_first[6] = at(b, &|c| (c, k2 - c));
                 }
                 _ => {}
             }

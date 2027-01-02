@@ -584,7 +584,7 @@ pub fn is_piece_attacking_square(
 
             if let Some(vec) = line_vec {
                 // Check all pieces between Huygen and target for blockers at prime distances
-                for (coord, _packed) in vec {
+                for (coord, _packed) in vec.iter() {
                     let d = (coord - our_coord) * sign; // Distance in direction of target
                     if d <= 0 || d >= dist {
                         continue; // Not between Huygen and target
@@ -649,466 +649,76 @@ pub fn is_piece_attacking_square(
     moves.iter().any(|m| m.to.x == to.x && m.to.y == to.y)
 }
 
-/// A piece found at one end of a line: (coordinate along the line, packed piece).
-pub type LineEnd = Option<(i64, u8)>;
-
-/// Below this length a linear scan beats a binary search on these lines.
-const LINEAR_SCAN_MAX: usize = 16;
-
-/// Inline capacity covers the measured 90% of lines holding <= 4 pieces, so the
-/// common make/undo that first occupies a line no longer mallocs and frees.
-pub type LineCoords = smallvec::SmallVec<[i64; 4]>;
-pub type LinePieces = smallvec::SmallVec<[u8; 4]>;
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct SpatialLine {
-    pub coords: LineCoords,
-    pub pieces: LinePieces,
-}
-
-impl<'a> IntoIterator for &'a SpatialLine {
-    type Item = (i64, u8);
-    type IntoIter = std::iter::Zip<
-        std::iter::Cloned<std::slice::Iter<'a, i64>>,
-        std::iter::Cloned<std::slice::Iter<'a, u8>>,
-    >;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.coords.iter().cloned().zip(self.pieces.iter().cloned())
-    }
-}
-
-impl SpatialLine {
-    #[inline]
-    pub fn new() -> Self {
-        Self {
-            coords: LineCoords::new(),
-            pieces: LinePieces::new(),
-        }
-    }
-
-    /// Both arrays as plain slices. Indexing a SmallVec re-checks inline vs heap
-    /// storage on every access, so hot scans take the slices once.
-    #[inline(always)]
-    pub fn slices(&self) -> (&[i64], &[u8]) {
-        (self.coords.as_slice(), self.pieces.as_slice())
-    }
-
-    /// Finds the slot and shifts in one backward pass: a line holds a handful of entries,
-    /// where a search and then a shift costs two mispredicted loops.
-    #[inline]
-    pub fn insert(&mut self, coord: i64, val: u8) {
-        self.coords.push(coord);
-        self.pieces.push(val);
-        let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
-        let mut i = c.len() - 1;
-        while i > 0 && c[i - 1] > coord {
-            c[i] = c[i - 1];
-            p[i] = p[i - 1];
-            i -= 1;
-        }
-        c[i] = coord;
-        p[i] = val;
-        if i > 0 && c[i - 1] == coord {
-            // Already present: overwrite its piece and drop the duplicate slot.
-            p[i - 1] = val;
-            self.coords.remove(i);
-            self.pieces.remove(i);
-        }
-    }
-
-    /// Removes the entry at `coord` and returns its piece.
-    #[inline]
-    pub fn remove(&mut self, coord: i64) -> Option<u8> {
-        let (c, p) = (self.coords.as_mut_slice(), self.pieces.as_mut_slice());
-        let pos = c.iter().rposition(|&x| x == coord)?;
-        let val = p[pos];
-        for i in pos + 1..c.len() {
-            c[i - 1] = c[i];
-            p[i - 1] = p[i];
-        }
-        self.coords.pop();
-        self.pieces.pop();
-        Some(val)
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.coords.is_empty()
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.coords.len()
-    }
-
-    #[inline]
-    pub fn get(&self, index: usize) -> (i64, u8) {
-        let (c, p) = self.slices();
-        (c[index], p[index])
-    }
-
-    #[inline]
-    pub fn binary_search(&self, coord: i64) -> Result<usize, usize> {
-        self.coords.as_slice().binary_search(&coord)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (i64, u8)> + '_ {
-        self.coords.iter().copied().zip(self.pieces.iter().copied())
-    }
-
-    /// Both neighbours of `from` in one binary search - the two `find_nearest`
-    /// directions share the same partition point, so this halves the work.
-    #[inline]
-    pub fn neighbors(&self, from: i64) -> (LineEnd, LineEnd) {
-        let (c, p) = self.slices();
-        let len = c.len();
-        if len == 0 {
-            return (None, None);
-        }
-        // Lines hold a handful of pieces on an unbounded board (measured: 90% have
-        // <= 4), where a predictable scan beats partition_point's branchy search.
-        let lo = if len <= LINEAR_SCAN_MAX {
-            let mut i = 0;
-            while i < len && c[i] < from {
-                i += 1;
-            }
-            i
-        } else {
-            c.partition_point(|&x| x < from)
-        };
-        let back = if lo > 0 {
-            Some((c[lo - 1], p[lo - 1]))
-        } else {
-            None
-        };
-        // Coordinates are unique, so at most the one entry equal to `from` is skipped.
-        let hi = lo + (lo < len && c[lo] == from) as usize;
-        let fwd = if hi < len { Some((c[hi], p[hi])) } else { None };
-        (fwd, back)
-    }
-
-    /// [`Self::neighbors`] plus the piece beyond each end: (fwd, fwd2, back, back2).
-    #[inline]
-    pub fn neighbors2(&self, from: i64) -> (LineEnd, LineEnd, LineEnd, LineEnd) {
-        let (c, p) = self.slices();
-        let len = c.len();
-        if len == 0 {
-            return (None, None, None, None);
-        }
-        let lo = if len <= LINEAR_SCAN_MAX {
-            let mut i = 0;
-            while i < len && c[i] < from {
-                i += 1;
-            }
-            i
-        } else {
-            c.partition_point(|&x| x < from)
-        };
-        let at = |i: usize| Some((c[i], p[i]));
-        let back = if lo > 0 { at(lo - 1) } else { None };
-        let back2 = if lo > 1 { at(lo - 2) } else { None };
-        let hi = lo + (lo < len && c[lo] == from) as usize;
-        let fwd = if hi < len { at(hi) } else { None };
-        let fwd2 = if hi + 1 < len { at(hi + 1) } else { None };
-        (fwd, fwd2, back, back2)
-    }
-
-    /// Find nearest piece in a direction.
-    /// Returns (coord, packed_piece) if found.
-    #[inline]
-    pub fn find_nearest(&self, from: i64, direction: i64) -> Option<(i64, u8)> {
-        let (c, p) = self.slices();
-        let len = c.len();
-        if len == 0 {
-            return None;
-        }
-
-        if direction > 0 {
-            // Look forward: Find first element > from
-            let idx = if len <= LINEAR_SCAN_MAX {
-                let mut i = 0;
-                while i < len && c[i] <= from {
-                    i += 1;
-                }
-                i
-            } else {
-                c.partition_point(|&x| x <= from)
-            };
-            if idx < len {
-                return Some((c[idx], p[idx]));
-            }
-        } else {
-            // Look backward: Find last element < from
-            let idx = if len <= LINEAR_SCAN_MAX {
-                let mut i = 0;
-                while i < len && c[i] < from {
-                    i += 1;
-                }
-                i
-            } else {
-                c.partition_point(|&x| x < from)
-            };
-            if idx > 0 {
-                return Some((c[idx - 1], p[idx - 1]));
-            }
-        }
-        None
-    }
-}
-
-/// Lines keyed by one coordinate. Keys in a window around the origin index `dense`
-/// directly and the rest hash; either way a key is present iff its line is non-empty.
-#[derive(Debug, Clone)]
-pub struct LineMap {
-    base: i64,
-    dense: Box<[SpatialLine]>,
-    sparse: FxHashMap<i64, SpatialLine>,
-}
+pub use crate::lines::LineEnd;
+use crate::lines::{Id, Lines, Ties};
 
 /// Rank and file keys covered by the direct-mapped window, [-64, 64).
 const ORTHO_LINE_WINDOW: usize = 128;
 /// Diagonal keys (x-y, x+y) span twice the range, [-128, 128).
 const DIAG_LINE_WINDOW: usize = 256;
 
-impl LineMap {
-    fn with_window(width: usize) -> Self {
-        Self {
-            base: -(width as i64 / 2),
-            dense: vec![SpatialLine::new(); width].into_boxed_slice(),
-            sparse: FxHashMap::default(),
-        }
-    }
-
-    #[inline(always)]
-    fn slot(&self, key: i64) -> Option<usize> {
-        let i = key.wrapping_sub(self.base) as u64;
-        (i < self.dense.len() as u64).then_some(i as usize)
-    }
-
-    #[inline]
-    pub fn get(&self, key: &i64) -> Option<&SpatialLine> {
-        match self.slot(*key) {
-            Some(i) => {
-                let line = unsafe { self.dense.get_unchecked(i) };
-                (!line.is_empty()).then_some(line)
-            }
-            None => self.sparse.get(key),
-        }
-    }
-
-    #[inline]
-    pub fn get_mut(&mut self, key: &i64) -> Option<&mut SpatialLine> {
-        match self.slot(*key) {
-            Some(i) => {
-                let line = unsafe { self.dense.get_unchecked_mut(i) };
-                (!line.is_empty()).then_some(line)
-            }
-            None => self.sparse.get_mut(key),
-        }
-    }
-
-    #[inline]
-    pub fn entry_or_default(&mut self, key: i64) -> &mut SpatialLine {
-        match self.slot(key) {
-            Some(i) => unsafe { self.dense.get_unchecked_mut(i) },
-            None => self.sparse.entry(key).or_default(),
-        }
-    }
-
-    /// Removes the entry at `coord` of line `key` and returns its piece. An emptied dense
-    /// slot keeps its allocation for the next occupant.
-    #[inline]
-    pub fn remove_at(&mut self, key: i64, coord: i64) -> Option<u8> {
-        if let Some(i) = self.slot(key) {
-            return unsafe { self.dense.get_unchecked_mut(i) }.remove(coord);
-        }
-        let line = self.sparse.get_mut(&key)?;
-        let val = line.remove(coord);
-        if line.is_empty() {
-            self.sparse.remove(&key);
-        }
-        val
-    }
-
-    pub fn contains_key(&self, key: &i64) -> bool {
-        self.get(key).is_some()
-    }
-
-    /// Centres the direct-mapped window on `center`, moving every line to its new
-    /// home. Presence and contents are unchanged, so no lookup can see a difference.
-    fn recenter(&mut self, center: i64) {
-        let half = self.dense.len() as i64 / 2;
-        // Close enough already: skip the rebuild.
-        if (center as i128 - (self.base as i128 + half as i128)).abs() <= 16 {
-            return;
-        }
-        let base = center.wrapping_sub(half);
-        let mut lines: Vec<(i64, SpatialLine)> = self.sparse.drain().collect();
-        for (i, line) in self.dense.iter_mut().enumerate() {
-            if !line.is_empty() {
-                lines.push((self.base.wrapping_add(i as i64), std::mem::take(line)));
-            }
-        }
-        self.base = base;
-        for (key, line) in lines {
-            *self.entry_or_default(key) = line;
-        }
-    }
-
-    /// Key the direct-mapped window is centred on.
-    pub fn window_center(&self) -> i64 {
-        self.base.wrapping_add(self.dense.len() as i64 / 2)
-    }
-
-    /// Scans the whole window, so keep it off hot paths.
-    pub fn is_empty(&self) -> bool {
-        self.sparse.is_empty() && self.dense.iter().all(SpatialLine::is_empty)
-    }
-
-    /// Every non-empty line, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = (i64, &SpatialLine)> + '_ {
-        let base = self.base;
-        self.dense
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| !l.is_empty())
-            .map(move |(i, l)| (base + i as i64, l))
-            .chain(self.sparse.iter().map(|(&k, l)| (k, l)))
-    }
-}
-
-impl Serialize for LineMap {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.iter())
-    }
-}
-
-impl<'de> Deserialize<'de> for LineMap {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = FxHashMap::<i64, SpatialLine>::deserialize(deserializer)?;
-        // The window only decides where a key is stored, so the wider one suits any map.
-        let mut map = LineMap::with_window(DIAG_LINE_WINDOW);
-        for (k, line) in raw {
-            if !line.is_empty() {
-                *map.entry_or_default(k) = line;
-            }
-        }
-        Ok(map)
-    }
-}
-
 /// Keyed by (x, y, packed piece << 3 | dir_index): the targets depend on the mover's
 /// colour and attack lines. Value is the sorted interception distances.
 pub type SliderCache = std::cell::RefCell<FxHashMap<(i64, i64, u16), Arc<[i64]>>>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The ties a piece had on its rank, file and two diagonals.
+pub type Left = [Ties; 4];
+
+#[derive(Debug, Clone)]
 pub struct SpatialIndices {
-    /// Row index: y -> SpatialLine sorted by x
-    pub rows: LineMap,
-    /// Column index: x -> SpatialLine sorted by y
-    pub cols: LineMap,
-    /// Diagonal (x-y constant): key -> SpatialLine sorted by x
-    pub diag1: LineMap,
-    /// Anti-diagonal (x+y constant): key -> SpatialLine sorted by x
-    pub diag2: LineMap,
+    /// Row index: y -> its pieces by x
+    pub rows: Lines,
+    /// Column index: x -> its pieces by y
+    pub cols: Lines,
+    /// Diagonal (x-y constant): key -> its pieces by x
+    pub diag1: Lines,
+    /// Anti-diagonal (x+y constant): key -> its pieces by x
+    pub diag2: Lines,
     /// Lazily-populated slider interception cache.
-    #[serde(skip)]
     pub slider_cache: SliderCache,
 
     // Fairy piece existence flags per color for O(1) early-exit in attack detection
     // [0] = white, [1] = black
-    #[serde(skip)]
     pub has_huygen: [bool; 2],
-    #[serde(skip)]
     pub has_rose: [bool; 2],
-    #[serde(skip)]
     pub has_knightrider: [bool; 2],
     /// Set once any obstacle is indexed; obstacles never appear mid-game, only vanish.
-    #[serde(skip)]
     pub has_obstacle: bool,
     /// Squares of each colour's knightriders and roses ([0] = white), kept by add/remove
     /// so attack tests visit those pieces instead of walking every tile.
-    #[serde(skip)]
     pub knightrider_squares: [smallvec::SmallVec<[(i64, i64); 4]>; 2],
-    #[serde(skip)]
     pub rose_squares: [smallvec::SmallVec<[(i64, i64); 4]>; 2],
     /// Set when the position was compressed: a Huygen then reads its distances on the original.
-    #[serde(skip)]
     pub prime_distances: Option<Arc<crate::compression::PrimeDistances>>,
+    /// Ids of pieces that `remove` took off, for `add`.
+    spare: Vec<Id>,
+    /// Ids and ties mean nothing in another build of the lines.
+    pub build: u32,
 }
 
 impl SpatialIndices {
     pub fn new(board: &Board) -> Self {
-        let mut rows = LineMap::with_window(ORTHO_LINE_WINDOW);
-        let mut cols = LineMap::with_window(ORTHO_LINE_WINDOW);
-        let mut diag1 = LineMap::with_window(DIAG_LINE_WINDOW);
-        let mut diag2 = LineMap::with_window(DIAG_LINE_WINDOW);
-
-        // Fairy piece flags: [0] = white, [1] = black
-        let mut has_huygen = [false, false];
-        let mut has_rose = [false, false];
-        let mut has_knightrider = [false, false];
-        let mut has_obstacle = false;
-        let mut knightrider_squares: [smallvec::SmallVec<[(i64, i64); 4]>; 2] = Default::default();
-        let mut rose_squares: [smallvec::SmallVec<[(i64, i64); 4]>; 2] = Default::default();
-
-        // BITBOARD: Use tile-based CTZ iteration for O(popcount) enumeration
+        let mut all = Self::default();
         for (cx, cy, tile) in board.tiles.iter() {
             let mut bits = tile.occ_all;
             while bits != 0 {
                 let idx = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
+                // packed == 0 is a neutral Void; `occ_all` says the square is occupied.
                 let packed = tile.piece[idx];
-                // Note: packed==0 is valid for Void pieces (Neutral*22+Void=0)
-                // occ_all bitboard guarantees this is an occupied square
-                let lx = (idx % 8) as i64;
-                let ly = (idx / 8) as i64;
-                let x = cx * 8 + lx;
-                let y = cy * 8 + ly;
-
-                rows.entry_or_default(y).insert(x, packed);
-                cols.entry_or_default(x).insert(y, packed);
-                diag1.entry_or_default(x - y).insert(x, packed);
-                diag2.entry_or_default(x + y).insert(x, packed);
-
-                // Track fairy piece existence for O(1) early-exit in attack detection
+                let (x, y) = (cx * 8 + (idx % 8) as i64, cy * 8 + (idx / 8) as i64);
+                all.add(x, y, packed);
                 let piece = Piece::from_packed(packed);
-                let color_idx = if piece.color() == PlayerColor::White {
-                    0
-                } else {
-                    1
-                };
+                let c = usize::from(piece.color() != PlayerColor::White);
                 match piece.piece_type() {
-                    PieceType::Huygen => has_huygen[color_idx] = true,
-                    PieceType::Rose => {
-                        has_rose[color_idx] = true;
-                        rose_squares[color_idx].push((x, y));
-                    }
-                    PieceType::Knightrider => {
-                        has_knightrider[color_idx] = true;
-                        knightrider_squares[color_idx].push((x, y));
-                    }
-                    PieceType::Obstacle => has_obstacle = true,
+                    PieceType::Huygen => all.has_huygen[c] = true,
+                    PieceType::Rose => all.has_rose[c] = true,
+                    PieceType::Knightrider => all.has_knightrider[c] = true,
                     _ => {}
                 }
             }
         }
-
-        SpatialIndices {
-            rows,
-            cols,
-            diag1,
-            diag2,
-            slider_cache: std::cell::RefCell::new(FxHashMap::default()),
-            has_huygen,
-            has_rose,
-            has_knightrider,
-            has_obstacle,
-            knightrider_squares,
-            rose_squares,
-            prime_distances: None,
-        }
+        all
     }
 
     /// Re-indexes `board`, keeping the compressed position's distances, which no board holds.
@@ -1145,7 +755,7 @@ impl SpatialIndices {
             .map_or(i64::MAX, |below| (d - below) as i64)
     }
 
-    /// Centres each line window on the given key; see `LineMap::recenter`.
+    /// Centres each line window on the given key; see `Lines::recenter`.
     pub fn recenter(&mut self, row: i64, col: i64, diag1: i64, diag2: i64) {
         self.rows.recenter(row);
         self.cols.recenter(col);
@@ -1153,49 +763,168 @@ impl SpatialIndices {
         self.diag2.recenter(diag2);
     }
 
-    /// Incrementally add a piece at (x, y) to the indices.
-    pub fn add(&mut self, x: i64, y: i64, packed: u8) {
-        let piece = Piece::from_packed(packed);
-        let c = usize::from(piece.color() != PlayerColor::White);
-        match piece.piece_type() {
-            PieceType::Obstacle => self.has_obstacle = true,
-            PieceType::Knightrider => self.knightrider_squares[c].push((x, y)),
-            PieceType::Rose => self.rose_squares[c].push((x, y)),
-            _ => {}
-        }
-        self.rows.entry_or_default(y).insert(x, packed);
-        self.cols.entry_or_default(x).insert(y, packed);
-
-        let d1 = x - y;
-        let d2 = x + y;
-        self.diag1.entry_or_default(d1).insert(x, packed);
-        self.diag2.entry_or_default(d2).insert(x, packed);
-
-        // The slider cache is deliberately not invalidated here; callers that need an
-        // exact move list bypass it instead. Clearing per edit measured much worse.
+    /// The piece on a square.
+    #[inline(always)]
+    pub fn id_at(&self, x: i64, y: i64) -> Id {
+        self.cols.find(x, y)
     }
 
-    /// Incrementally remove a piece at (x, y) from the indices.
-    pub fn remove(&mut self, x: i64, y: i64) {
-        let Some(packed) = self.rows.remove_at(y, x) else {
-            return;
-        };
-        self.cols.remove_at(x, y);
-        self.diag1.remove_at(x - y, x);
-        self.diag2.remove_at(x + y, x);
+    /// Runs `f(lines, line, place)` for the four lines through a square.
+    #[inline(always)]
+    fn through<T>(&mut self, at: Coordinate, f: impl Fn(&mut Lines, i64, i64) -> T) -> [T; 4] {
+        [
+            f(&mut self.rows, at.y, at.x),
+            f(&mut self.cols, at.x, at.y),
+            f(&mut self.diag1, at.x - at.y, at.x),
+            f(&mut self.diag2, at.x + at.y, at.x),
+        ]
+    }
 
+    /// Adds a piece, in place of whatever stood there.
+    pub fn add(&mut self, x: i64, y: i64, packed: u8) {
+        let at = Coordinate::new(x, y);
+        // The slider cache is deliberately not invalidated by any edit; callers that need an
+        // exact move list bypass it instead. Clearing per edit measured much worse.
+        self.listed(at, packed, true);
+        let there = self.id_at(x, y);
+        if there != 0 {
+            self.through(at, |lines, _, _| lines.rename(there, packed));
+            return;
+        }
+        let id = match self.spare.pop() {
+            Some(id) => id,
+            None => {
+                self.rows.grow();
+                self.cols.grow();
+                self.diag1.grow();
+                self.diag2.grow()
+            }
+        };
+        self.through(at, |lines, key, c| lines.land(id, key, c, packed));
+    }
+
+    /// Takes the piece off a square, if there is one.
+    pub fn remove(&mut self, x: i64, y: i64) {
+        let id = self.id_at(x, y);
+        if id == 0 {
+            return;
+        }
+        let at = Coordinate::new(x, y);
+        self.listed(at, self.cols.piece(id), false);
+        self.through(at, |lines, key, _| {
+            lines.lift(id, key);
+        });
+        self.spare.push(id);
+    }
+
+    /// The lists of riders and roses, as `remove` and then `add` would leave them.
+    #[inline]
+    fn listed(&mut self, at: Coordinate, packed: u8, adds: bool) {
         let piece = Piece::from_packed(packed);
         let c = usize::from(piece.color() != PlayerColor::White);
         let list = match piece.piece_type() {
             PieceType::Knightrider => &mut self.knightrider_squares[c],
             PieceType::Rose => &mut self.rose_squares[c],
+            PieceType::Obstacle if adds => {
+                self.has_obstacle = true;
+                return;
+            }
             _ => return,
         };
-        if let Some(i) = list.iter().position(|&sq| sq == (x, y)) {
+        if adds {
+            list.push((at.x, at.y));
+        } else if let Some(i) = list.iter().position(|&sq| sq == (at.x, at.y)) {
             list.swap_remove(i);
         }
-        // The slider cache is deliberately not invalidated here; callers that need an
-        // exact move list bypass it instead. Clearing per edit measured much worse.
+    }
+
+    /// Runs `f(lines, (line, place) of from, (line, place) of to)` in every direction.
+    #[inline(always)]
+    fn each<T>(
+        &mut self,
+        a: Coordinate,
+        b: Coordinate,
+        f: impl Fn(&mut Lines, usize, (i64, i64), (i64, i64)) -> T,
+    ) -> [T; 4] {
+        [
+            f(&mut self.rows, 0, (a.y, a.x), (b.y, b.x)),
+            f(&mut self.cols, 1, (a.x, a.y), (b.x, b.y)),
+            f(&mut self.diag1, 2, (a.x - a.y, a.x), (b.x - b.y, b.x)),
+            f(&mut self.diag2, 3, (a.x + a.y, a.x), (b.x + b.y, b.x)),
+        ]
+    }
+
+    /// Moves piece `id` to an empty square, where it is `after`.
+    #[inline(always)]
+    pub fn shift(
+        &mut self,
+        id: Id,
+        from: Coordinate,
+        to: Coordinate,
+        [before, after]: [u8; 2],
+    ) -> Left {
+        self.listed(from, before, false);
+        let left = self.each(from, to, |lines, _, a, b| lines.shift(id, a, b, after));
+        self.listed(to, after, true);
+        left
+    }
+
+    /// Takes back a `shift` that returned `left`.
+    #[inline(always)]
+    pub fn unshift(
+        &mut self,
+        id: Id,
+        from: Coordinate,
+        to: Coordinate,
+        [before, after]: [u8; 2],
+        left: &Left,
+    ) {
+        self.listed(to, after, false);
+        self.each(from, to, |lines, k, a, b| {
+            lines.unshift(id, a, b, before, left[k])
+        });
+        self.listed(from, before, true);
+    }
+
+    /// Moves piece `id` onto the square of `victim`, where it is `after`.
+    #[inline(always)]
+    pub fn capture(
+        &mut self,
+        id: Id,
+        victim: Id,
+        from: Coordinate,
+        to: Coordinate,
+        [before, after, taken]: [u8; 3],
+    ) -> Left {
+        self.listed(from, before, false);
+        self.listed(to, taken, false);
+        let left = self.each(from, to, |lines, _, a, b| {
+            let ties = lines.lift(id, a.0);
+            lines.replace(id, victim, b.0, after);
+            ties
+        });
+        self.listed(to, after, true);
+        left
+    }
+
+    /// Takes back a `capture` that returned `left`.
+    #[inline(always)]
+    pub fn release(
+        &mut self,
+        id: Id,
+        victim: Id,
+        from: Coordinate,
+        to: Coordinate,
+        [before, after, taken]: [u8; 3],
+        left: &Left,
+    ) {
+        self.listed(to, after, false);
+        self.each(from, to, |lines, k, a, b| {
+            lines.replace(victim, id, b.0, taken);
+            lines.put_back(id, a.0, a.1, before, left[k]);
+        });
+        self.listed(from, before, true);
+        self.listed(to, taken, true);
     }
 
     /// Find first blocker on a ray starting from (from_x, from_y) in direction (dx, dy).
@@ -1252,10 +981,10 @@ impl SpatialIndices {
 impl Default for SpatialIndices {
     fn default() -> Self {
         SpatialIndices {
-            rows: LineMap::with_window(ORTHO_LINE_WINDOW),
-            cols: LineMap::with_window(ORTHO_LINE_WINDOW),
-            diag1: LineMap::with_window(DIAG_LINE_WINDOW),
-            diag2: LineMap::with_window(DIAG_LINE_WINDOW),
+            rows: Lines::with_window(ORTHO_LINE_WINDOW),
+            cols: Lines::with_window(ORTHO_LINE_WINDOW),
+            diag1: Lines::with_window(DIAG_LINE_WINDOW),
+            diag2: Lines::with_window(DIAG_LINE_WINDOW),
             slider_cache: std::cell::RefCell::new(FxHashMap::default()),
             has_huygen: [false, false],
             has_rose: [false, false],
@@ -1264,6 +993,11 @@ impl Default for SpatialIndices {
             knightrider_squares: Default::default(),
             rose_squares: Default::default(),
             prime_distances: None,
+            spare: Vec::new(),
+            build: {
+                static BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         }
     }
 }
@@ -1358,6 +1092,56 @@ pub fn get_pseudo_legal_moves(board: &Board, turn: PlayerColor, ctx: &MoveGenCon
     moves
 }
 
+/// Those of `pawns` on a tile that can neither take something nor be near promotion, as far
+/// as the tile itself shows.
+#[inline(always)]
+fn idle_pawns(
+    tile: &crate::tiles::Tile,
+    pawns: u64,
+    cy: i64,
+    is_white: bool,
+    rules: &GameRules,
+) -> u64 {
+    const FIRST_FILE: u64 = 0x0101_0101_0101_0101;
+    const LAST_FILE: u64 = FIRST_FILE << 7;
+    const FIRST_RANK: u64 = 0xFF;
+    if pawns == 0 {
+        return 0;
+    }
+    let (ahead, last_rank, ranks) = if is_white {
+        let hit = tile.occ_all >> 7 | tile.occ_all >> 9;
+        (hit, FIRST_RANK << 56, &rules.promotion_ranks.white)
+    } else {
+        let hit = tile.occ_all << 7 | tile.occ_all << 9;
+        (hit, FIRST_RANK, &rules.promotion_ranks.black)
+    };
+    let mut busy = ahead | FIRST_FILE | LAST_FILE | last_rank;
+    for &r in ranks {
+        for steps in 1..=2 {
+            let y = if is_white { r - steps } else { r + steps };
+            if y >> 3 == cy {
+                busy |= FIRST_RANK << (8 * (y & 7));
+            }
+        }
+    }
+    pawns & !busy
+}
+
+/// Whether anything but an own piece stands on the squares `masks` marks around `from`.
+#[inline(always)]
+fn meets_another(
+    board: &Board,
+    from: &Coordinate,
+    masks: &[[u64; 9]; 64],
+    own: PlayerColor,
+) -> bool {
+    let masks = &masks[crate::tiles::local_index(from.x, from.y)];
+    let tiles = board.get_neighborhood(from.x, from.y);
+    tiles.iter().zip(masks).any(|(tile, &mask)| {
+        mask != 0 && tile.is_some_and(|t| t.occ_all & !t.occ_for_color(own) & mask != 0)
+    })
+}
+
 /// Generate only capturing moves for quiescence search when the side to move is **not** in check.
 /// This avoids generating and then filtering thousands of quiet moves.
 pub fn get_quiescence_captures(
@@ -1384,6 +1168,9 @@ pub fn get_quiescence_captures(
         }
 
         let mut bits = occ;
+        if ctx.en_passant.is_none() {
+            bits &= !idle_pawns(tile, occ & tile.occ_pawns, cy, is_white, ctx.game_rules);
+        }
         while bits != 0 {
             let idx = bits.trailing_zeros() as usize;
             bits &= bits - 1;
@@ -1437,15 +1224,16 @@ pub(crate) fn best_capture_victim(
         };
 
     let lines = |ortho: bool, diag: bool, best_v: &mut i32, best_sq: &mut Option<Coordinate>| {
+        let id = indices.id_at(from.x, from.y);
         if ortho {
-            if let Some(l) = indices.rows.get(&from.y) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.rows.beside(id, from.y, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, from.y, Piece::from_packed(e.1), best_v, best_sq);
                 }
             }
-            if let Some(l) = indices.cols.get(&from.x) {
-                let (f, b) = l.neighbors(from.y);
+            {
+                let (f, b) = indices.cols.beside(id, from.x, from.y);
                 for e in [f, b].into_iter().flatten() {
                     consider(from.x, e.0, Piece::from_packed(e.1), best_v, best_sq);
                 }
@@ -1453,15 +1241,15 @@ pub(crate) fn best_capture_victim(
         }
         if diag {
             let k1 = from.x - from.y;
-            if let Some(l) = indices.diag1.get(&k1) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.diag1.beside(id, k1, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, e.0 - k1, Piece::from_packed(e.1), best_v, best_sq);
                 }
             }
             let k2 = from.x + from.y;
-            if let Some(l) = indices.diag2.get(&k2) {
-                let (f, b) = l.neighbors(from.x);
+            {
+                let (f, b) = indices.diag2.beside(id, k2, from.x);
                 for e in [f, b].into_iter().flatten() {
                     consider(e.0, k2 - e.0, Piece::from_packed(e.1), best_v, best_sq);
                 }
@@ -1534,6 +1322,8 @@ pub(crate) fn generate_captures_for_piece(
     let en_passant = ctx.en_passant;
     let game_rules = ctx.game_rules;
     let indices = ctx.indices;
+    use crate::tiles::masks::*;
+    let near = |masks: &[[u64; 9]; 64]| meets_another(board, from, masks, piece.color());
     match piece.piece_type() {
         PieceType::Void | PieceType::Obstacle => {}
 
@@ -1552,20 +1342,25 @@ pub(crate) fn generate_captures_for_piece(
         }
 
         // Knight-like leapers
+        PieceType::Knight if !near(&KNIGHT_MASKS) => {}
         PieceType::Knight => {
             generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
         }
+        PieceType::Camel if !near(&CAMEL_MASKS) => {}
         PieceType::Camel => {
             generate_leaper_moves_into(board, from, piece, 1, 3, MoveGenType::Captures, out);
         }
+        PieceType::Giraffe if !near(&GIRAFFE_MASKS) => {}
         PieceType::Giraffe => {
             generate_leaper_moves_into(board, from, piece, 1, 4, MoveGenType::Captures, out);
         }
+        PieceType::Zebra if !near(&ZEBRA_MASKS) => {}
         PieceType::Zebra => {
             generate_leaper_moves_into(board, from, piece, 2, 3, MoveGenType::Captures, out);
         }
 
         // King/Guard/Centaur/RoyalCentaur/Hawk: use compass moves, then filter captures
+        PieceType::King | PieceType::Guard if !near(&KING_MASKS) => {}
         PieceType::King | PieceType::Guard => {
             generate_compass_moves_into(board, from, piece, 1, MoveGenType::Captures, out);
         }
@@ -1573,6 +1368,7 @@ pub(crate) fn generate_captures_for_piece(
             generate_compass_moves_into(board, from, piece, 1, MoveGenType::Captures, out);
             generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
         }
+        PieceType::Hawk if !near(&HAWK_MASKS) => {}
         PieceType::Hawk => {
             generate_compass_moves_into(board, from, piece, 2, MoveGenType::Captures, out);
             generate_compass_moves_into(board, from, piece, 3, MoveGenType::Captures, out);
@@ -1592,18 +1388,24 @@ pub(crate) fn generate_captures_for_piece(
         PieceType::Chancellor => {
             // Rook + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 0), (0, 1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
         PieceType::Archbishop => {
             // Bishop + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 1), (1, -1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
         PieceType::Amazon => {
             // Queen + knight
             generate_sliding_capture_moves(board, from, piece, &[(1, 0), (0, 1)], indices, out);
             generate_sliding_capture_moves(board, from, piece, &[(1, 1), (1, -1)], indices, out);
-            generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            if near(&KNIGHT_MASKS) {
+                generate_leaper_moves_into(board, from, piece, 1, 2, MoveGenType::Captures, out);
+            }
         }
 
         // Knightrider: sliding along knight vectors
@@ -1947,26 +1749,30 @@ pub fn is_square_attacked(
         }
     };
 
-    if let Some(l) = indices.rows.get(&target.y) {
-        let (f, b) = l.neighbors(target.x);
+    let id = match neighborhood[4] {
+        Some(t) if t.occ_all >> local_idx & 1 != 0 => indices.id_at(target.x, target.y),
+        _ => 0,
+    };
+    {
+        let (f, b) = indices.rows.beside(id, target.y, target.x);
         if hits(f, ORTHO_MASK) || hits(b, ORTHO_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.cols.get(&target.x) {
-        let (f, b) = l.neighbors(target.y);
+    {
+        let (f, b) = indices.cols.beside(id, target.x, target.y);
         if hits(f, ORTHO_MASK) || hits(b, ORTHO_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.diag1.get(&(target.x - target.y)) {
-        let (f, b) = l.neighbors(target.x);
+    {
+        let (f, b) = indices.diag1.beside(id, target.x - target.y, target.x);
         if hits(f, DIAG_MASK) || hits(b, DIAG_MASK) {
             return true;
         }
     }
-    if let Some(l) = indices.diag2.get(&(target.x + target.y)) {
-        let (f, b) = l.neighbors(target.x);
+    {
+        let (f, b) = indices.diag2.beside(id, target.x + target.y, target.x);
         if hits(f, DIAG_MASK) || hits(b, DIAG_MASK) {
             return true;
         }
@@ -2336,24 +2142,20 @@ pub fn generate_sliding_capture_moves(
 ) {
     let our_color = piece.color();
 
+    let id = indices.id_at(from.x, from.y);
     for &(dx_raw, dy_raw) in directions {
         if dx_raw == 0 && dy_raw == 0 {
             continue;
         }
-        // Both signs of a direction share one line, so it is fetched once.
-        let (line, along) = if dx_raw == 0 {
-            (indices.cols.get(&from.x), from.y)
+        let (fwd, back) = if dx_raw == 0 {
+            indices.cols.beside(id, from.x, from.y)
         } else if dy_raw == 0 {
-            (indices.rows.get(&from.y), from.x)
+            indices.rows.beside(id, from.y, from.x)
         } else if dx_raw == dy_raw {
-            (indices.diag1.get(&(from.x - from.y)), from.x)
+            (indices.diag1).beside(id, from.x - from.y, from.x)
         } else {
-            (indices.diag2.get(&(from.x + from.y)), from.x)
+            (indices.diag2).beside(id, from.x + from.y, from.x)
         };
-        let Some(line) = line else {
-            continue;
-        };
-        let (fwd, back) = line.neighbors(along);
         let step = if dx_raw == 0 { dy_raw } else { dx_raw };
         for sign in [1i64, -1i64] {
             let Some((c, packed)) = (if step * sign > 0 { fwd } else { back }) else {
@@ -3279,7 +3081,8 @@ fn collect_knight_attack_dists(
         let Some(line) = line else {
             continue;
         };
-        let (line_c, line_p) = line.slices();
+        let listed = line.list();
+        let (line_c, line_p) = listed.slices();
         for (&c, &packed) in line_c.iter().zip(line_p) {
             let Some(d) = c.checked_sub(base).map(|n| n / step) else {
                 continue;
@@ -3495,7 +3298,8 @@ fn generate_sliding_moves_impl(
                     // 1. Direct Ray iteration (O(log pieces_on_line + pieces_near_slider))
                     if is_horizontal {
                         if let Some(pieces_on_row) = indices.rows.get(&from.y) {
-                            let (line_c, line_p) = pieces_on_row.slices();
+                            let listed = pieces_on_row.list();
+                            let (line_c, line_p) = listed.slices();
                             let pos = line_c.binary_search(&from.x);
                             let idx = match pos {
                                 Ok(i) => i,
@@ -3555,7 +3359,8 @@ fn generate_sliding_moves_impl(
                         }
                     } else if is_vertical {
                         if let Some(pieces_on_col) = indices.cols.get(&from.x) {
-                            let (line_c, line_p) = pieces_on_col.slices();
+                            let listed = pieces_on_col.list();
+                            let (line_c, line_p) = listed.slices();
                             let pos = line_c.binary_search(&from.y);
                             let idx = match pos {
                                 Ok(i) => i,
@@ -3626,7 +3431,8 @@ fn generate_sliding_moves_impl(
                         };
 
                         if let Some(pieces_on_diag) = diag_map.get(&diag_key) {
-                            let (line_c, line_p) = pieces_on_diag.slices();
+                            let listed = pieces_on_diag.list();
+                            let (line_c, line_p) = listed.slices();
                             let pos = line_c.binary_search(&from.x);
                             let idx = match pos {
                                 Ok(i) => i,
@@ -4154,7 +3960,9 @@ fn generate_huygen_snipes(
     ];
 
     for (line, our, pos_block, neg_block, horizontal) in lines {
-        let Some(vec) = line else { continue };
+        let Some(vec) = line.map(|l| l.list()) else {
+            continue;
+        };
         let open_pos = pos_block == i64::MAX;
         let open_neg = neg_block == i64::MAX;
         if !open_pos && !open_neg {
@@ -4208,7 +4016,7 @@ fn generate_huygen_snipes(
         let mut max_off = 0i64;
         let mut min_off = 0i64;
         let mut overflow = false;
-        for (c, _) in vec {
+        for &c in vec.coords() {
             let Some(off) = c.checked_sub(our) else {
                 overflow = true;
                 break;
@@ -4240,7 +4048,7 @@ fn generate_huygen_snipes(
         // interpose at distance 1), collected once per line like the far
         // candidates above rather than re-derived per target.
         let mut close: smallvec::SmallVec<[i64; 16]> = smallvec::SmallVec::new();
-        for (c, packed) in vec {
+        for (&c, &packed) in vec.coords().iter().zip(vec.pieces()) {
             let t_off = c - our;
             if t_off == 0 {
                 continue;
@@ -4277,7 +4085,7 @@ fn generate_huygen_snipes(
             let Some(landing) = our.checked_add(s_off) else {
                 continue;
             };
-            let split = vec.coords.partition_point(|&c| c < landing);
+            let split = vec.coords().partition_point(|&c| c < landing);
             let probe = |o2: i64, packed2: u8| -> Option<(i64, u8)> {
                 if o2 == s_off || o2 == 0 {
                     return None;
@@ -4288,14 +4096,14 @@ fn generate_huygen_snipes(
             };
             let mut lo_hit: Option<(i64, u8)> = None;
             for i in (0..split).rev() {
-                if let Some(h) = probe(vec.coords[i] - our, vec.pieces[i]) {
+                if let Some(h) = probe(vec.coords()[i] - our, vec.pieces()[i]) {
                     lo_hit = Some(h);
                     break;
                 }
             }
             let mut hi_hit: Option<(i64, u8)> = None;
-            for i in split..vec.coords.len() {
-                if let Some(h) = probe(vec.coords[i] - our, vec.pieces[i]) {
+            for i in split..vec.coords().len() {
+                if let Some(h) = probe(vec.coords()[i] - our, vec.pieces()[i]) {
                     hi_hit = Some(h);
                     break;
                 }
@@ -4379,15 +4187,15 @@ fn find_huygen_blocker(
 
     let our_coord = if is_horizontal { from.x } else { from.y };
 
-    if let Some(vec) = line_vec {
+    if let Some(vec) = line_vec.map(|l| l.list()) {
         // Scan outward from our square. An empty square (a quiet's landing, scored for
         // its threats) has no entry, so both sides start at its insertion point.
-        let (fwd, bwd) = match vec.coords.binary_search(&our_coord) {
+        let (fwd, bwd) = match vec.coords().binary_search(&our_coord) {
             Ok(idx) => (idx + 1, idx),
             Err(ins) => (ins, ins),
         };
         let first_prime = |i: usize| {
-            let coord = vec.coords[i];
+            let coord = vec.coords()[i];
             // Exact u64: the far end of the board can be past any i64 distance.
             let dist = coord.abs_diff(our_coord);
             let square = if is_horizontal {
@@ -4396,7 +4204,7 @@ fn find_huygen_blocker(
                 Coordinate::new(from.x, coord)
             };
             indices.is_prime_apart(*from, square).then(|| {
-                let p = Piece::from_packed(vec.pieces[i]);
+                let p = Piece::from_packed(vec.pieces()[i]);
                 // Void blocks like friendly
                 let effective_color = if p.piece_type() == PieceType::Void {
                     our_color
@@ -4942,11 +4750,12 @@ mod tests {
 
     #[test]
     fn test_spatial_indices_find_nearest_forward() {
-        let mut line = SpatialLine::new();
-        line.insert(0, 1);
-        line.insert(5, 2);
-        line.insert(10, 3);
-        line.insert(20, 4);
+        let mut indices = SpatialIndices::default();
+        indices.add(0, 0, 1);
+        indices.add(5, 0, 2);
+        indices.add(10, 0, 3);
+        indices.add(20, 0, 4);
+        let line = indices.rows.get(&0).unwrap();
 
         // Find nearest forward from position 3
         let result = line.find_nearest(3, 1);
@@ -4959,11 +4768,12 @@ mod tests {
 
     #[test]
     fn test_spatial_indices_find_nearest_backward() {
-        let mut line = SpatialLine::new();
-        line.insert(0, 1);
-        line.insert(5, 2);
-        line.insert(10, 3);
-        line.insert(20, 4);
+        let mut indices = SpatialIndices::default();
+        indices.add(0, 0, 1);
+        indices.add(5, 0, 2);
+        indices.add(10, 0, 3);
+        indices.add(20, 0, 4);
+        let line = indices.rows.get(&0).unwrap();
 
         // Find nearest backward from position 7
         let result = line.find_nearest(7, -1);
@@ -4977,10 +4787,11 @@ mod tests {
     #[test]
     fn test_spatial_indices_find_nearest_at_extreme_distance() {
         // Test with large coordinates (infinite chess scale)
-        let mut line = SpatialLine::new();
-        line.insert(-1_000_000, 1);
-        line.insert(0, 2);
-        line.insert(1_000_000, 3);
+        let mut indices = SpatialIndices::default();
+        indices.add(-1_000_000, 0, 1);
+        indices.add(0, 0, 2);
+        indices.add(1_000_000, 0, 3);
+        let line = indices.rows.get(&0).unwrap();
 
         let result = line.find_nearest(0, 1);
         assert_eq!(result, Some((1_000_000, 3)), "Should find distant piece");

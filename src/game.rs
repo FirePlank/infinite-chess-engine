@@ -151,13 +151,12 @@ pub struct MoveHistoryEntry {
 
 /// The board changes of one move (or none, for a null move) and the hashes around it, so
 /// the NNUE can update its accumulators instead of rebuilding them.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct NnueDelta {
     pub before: u64,
     pub after: u64,
-    pub n: u8,
-    /// (x, y, packed piece, added)
-    pub ops: [(i64, i64, u8, bool); 6],
+    /// (x, y, packed piece, added); castling has the most.
+    pub ops: ArrayVec<(i64, i64, u8, bool), 4>,
 }
 
 impl NnueDelta {
@@ -166,17 +165,48 @@ impl NnueDelta {
         NnueDelta {
             before,
             after: 0,
-            n: 0,
-            ops: [(0, 0, 0, false); 6],
+            ops: ArrayVec::new(),
         }
     }
 
     #[inline]
     fn push(&mut self, x: i64, y: i64, p: Piece, added: bool) {
-        self.ops[self.n as usize] = (x, y, p.packed(), added);
-        self.n += 1;
+        self.ops.push((x, y, p.packed(), added));
     }
 }
+
+/// The incremental hashes of parts of a position.
+#[derive(Clone, Copy)]
+pub struct Keys {
+    pawn: u64,
+    white_nonpawn: u64,
+    black_nonpawn: u64,
+    minor: u64,
+    material: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Counts {
+    material_score: i32,
+    white_pieces: u16,
+    black_pieces: u16,
+    white_pawns: u16,
+    black_pawns: u16,
+}
+
+/// What a move did to its own side's list of royals.
+#[derive(Clone, Copy)]
+pub enum RoyalChange {
+    Nothing,
+    /// The one at this index went from `from` to `to`.
+    Moved(u8),
+    /// A promotion added one at the end.
+    Added,
+}
+
+const LOST_FROM: u8 = 1;
+const LOST_TO: u8 = 2;
+const LOST_PARTNER: u8 = 4;
 
 #[derive(Clone)]
 pub struct UndoMove {
@@ -184,10 +214,20 @@ pub struct UndoMove {
     pub old_en_passant: Option<EnPassantState>,
     pub old_halfmove_clock: u32,
     pub old_hash: u64, // Hash before the move was made
-    pub special_rights_removed: ArrayVec<Coordinate, 4>, // Track which special rights were removed (re-insert on undo)
-    /// Royal positions before move
-    pub old_white_royals: SmallVec<[Coordinate; 1]>,
-    pub old_black_royals: SmallVec<[Coordinate; 1]>,
+    /// The special rights it took: LOST_FROM, LOST_TO, LOST_PARTNER.
+    pub rights_lost: u8,
+    /// Which royal of its side moved, and which of the other's was taken.
+    pub royal_moved: RoyalChange,
+    pub royal_taken: Option<u8>,
+    /// The mover and what it took, as the lines know them (0: not at all), and the mover's
+    /// old neighbours.
+    pub id: crate::lines::Id,
+    pub victim: crate::lines::Id,
+    pub left: crate::moves::Left,
+    pub lines_build: u32,
+    /// What undoing would otherwise have to compute again.
+    pub old_keys: Keys,
+    pub old_counts: Counts,
     /// Old repetition value for restoration
     pub old_repetition: i32,
     pub old_plies_since_rights_loss: u32,
@@ -1586,7 +1626,7 @@ impl GameState {
 
         // Push hashes and update for null move
         self.hash_stack.push(self.hash);
-        let mut delta = NnueDelta::new(self.hash);
+        let before = self.hash;
 
         if let Some(ep) = &self.en_passant
             && ep.hashed
@@ -1605,6 +1645,7 @@ impl GameState {
         // Reset plies from last null move; the caller restores both.
         self.plies_from_null = 0;
         self.repetition = 0;
+        let mut delta = NnueDelta::new(before);
         delta.after = self.hash;
         self.nnue_log.push(delta);
     }
@@ -2040,8 +2081,23 @@ impl GameState {
         // COMPREHENSIVE CHECKER DETECTION (Sync with is_square_attacked)
         // Check all enemy pieces to see if they attack our king
         let indices = &self.spatial_indices;
+        // Most pieces are neither near the king nor on a line with it.
+        let may_hit = |x: i64, y: i64, p: &Piece| {
+            use crate::attacks::{DIAG_MASK, ORTHO_MASK, matches_mask};
+            let (dx, dy) = (x.wrapping_sub(king_sq.x), y.wrapping_sub(king_sq.y));
+            let near = |d: i64| (-4..=4).contains(&d);
+            let pt = p.piece_type();
+            (near(dx) && near(dy))
+                || matches!(
+                    pt,
+                    PieceType::Knightrider | PieceType::Rose | PieceType::Huygen
+                )
+                || matches_mask(pt, ORTHO_MASK) && (dx == 0 || dy == 0)
+                || matches_mask(pt, DIAG_MASK) && (dx == dy || dx == dy.wrapping_neg())
+        };
         for (ax, ay, p) in self.board.iter_colored() {
             if p.color() == their_color
+                && may_hit(ax, ay, &p)
                 && crate::moves::is_piece_attacking_square(
                     &self.board,
                     &p,
@@ -2194,10 +2250,10 @@ impl GameState {
                 self.spatial_indices.cols.get(&checker_sq.x)
             };
 
-            if let Some(vec) = line_vec {
+            if let Some(vec) = line_vec.map(|l| l.list()) {
                 for i in 0..vec.len() {
-                    let coord = vec.coords[i];
-                    let packed = vec.pieces[i];
+                    let coord = vec.coords()[i];
+                    let packed = vec.pieces()[i];
                     let piece = Piece::from_packed(packed);
                     if piece.color() != our_color || piece.piece_type() != PieceType::Huygen {
                         continue;
@@ -2243,7 +2299,7 @@ impl GameState {
                         // Blocker check: verify no closer prime-distance piece blocks this square
                         let dir_to_block = (block_coord - our_huygen_coord).signum();
                         for j in 0..vec.len() {
-                            let other_coord = vec.coords[j];
+                            let other_coord = vec.coords()[j];
                             if other_coord == our_huygen_coord {
                                 continue;
                             }
@@ -2286,6 +2342,25 @@ impl GameState {
 
             let can_ortho = is_ortho_slider(pt);
             let can_diag = is_diag_slider(pt);
+            // Answers lie between the king and the checker, unless a rose gives the check;
+            // whoever walks or leaps has to be close to get there.
+            let far_mover = can_ortho
+                || can_diag
+                || matches!(
+                    pt,
+                    PieceType::Knightrider | PieceType::Rose | PieceType::Huygen
+                );
+            if !far_mover && !is_nonlinear_checker {
+                const REACH: i64 = 4;
+                let outside = |v: i64, a: i64, b: i64| {
+                    v < a.min(b).saturating_sub(REACH) || v > a.max(b).saturating_add(REACH)
+                };
+                if outside(from.x, king_sq.x, checker_sq.x)
+                    || outside(from.y, king_sq.y, checker_sq.y)
+                {
+                    return;
+                }
+            }
             let can_knight = attacks_like_knight(pt);
             let can_king = attacks_like_king(pt);
 
@@ -2445,8 +2520,8 @@ impl GameState {
             // parallel rays need the O(N) walk.
             if pt == PieceType::Huygen && is_slider {
                 // Pre-fetch spatial indices
-                let row_pieces = s.spatial_indices.rows.get(&from.y);
-                let col_pieces = s.spatial_indices.cols.get(&from.x);
+                let row_pieces = s.spatial_indices.rows.get(&from.y).map(|l| l.list());
+                let col_pieces = s.spatial_indices.cols.get(&from.x).map(|l| l.list());
 
                 // Helper: Check and push move to (tx, ty)
                 // Returns true if move was valid and pushed
@@ -2470,10 +2545,10 @@ impl GameState {
                     let mut blocked = false;
                     if d_y == 0 {
                         // Horizontal move
-                        if let Some(vec) = row_pieces {
+                        if let Some(vec) = &row_pieces {
                             let dir = d_x.signum();
                             for k in 0..vec.len() {
-                                let coord = vec.coords[k];
+                                let coord = vec.coords()[k];
                                 let dp = (coord - from.x) * dir;
                                 if dp > 0
                                     && dp < dist
@@ -2487,10 +2562,10 @@ impl GameState {
                         }
                     } else {
                         // Vertical move
-                        if let Some(vec) = col_pieces {
+                        if let Some(vec) = &col_pieces {
                             let dir = d_y.signum();
                             for k in 0..vec.len() {
-                                let coord = vec.coords[k];
+                                let coord = vec.coords()[k];
                                 let dp = (coord - from.y) * dir;
                                 if dp > 0
                                     && dp < dist
@@ -2895,9 +2970,9 @@ impl GameState {
                         let dir = (checker_coord - our_coord).signum();
 
                         let mut blocked = false;
-                        if let Some(vec) = line_vec {
+                        if let Some(vec) = line_vec.map(|l| l.list()) {
                             for k in 0..vec.len() {
-                                let coord = vec.coords[k];
+                                let coord = vec.coords()[k];
                                 let d = (coord - our_coord) * dir;
                                 let square = if is_horizontal {
                                     Coordinate::new(coord, from.y)
@@ -3277,6 +3352,33 @@ impl GameState {
         self.make_move(&m);
     }
 
+    /// Logs a board change of the move being made.
+    #[inline(always)]
+    fn note(&mut self, at: Coordinate, piece: Piece, added: bool) {
+        let log = self.nnue_log.last_mut().expect("make_move pushed one");
+        log.push(at.x, at.y, piece, added);
+    }
+
+    /// Adds a piece on a square to the position's hashes, or takes it out again.
+    #[inline(always)]
+    fn toggle(&mut self, piece: Piece, at: Coordinate) {
+        use crate::search::zobrist::{pawn_key, piece_key};
+        let key = piece_key(piece.piece_type(), piece.color(), at.x, at.y);
+        self.hash ^= key;
+        if piece.piece_type() == PieceType::Pawn {
+            self.pawn_hash ^= pawn_key(piece.color(), at.x, at.y);
+            return;
+        }
+        match piece.color() {
+            PlayerColor::White => self.white_nonpawn_hash ^= key,
+            PlayerColor::Black => self.black_nonpawn_hash ^= key,
+            PlayerColor::Neutral => {}
+        }
+        if piece.piece_type().is_minor() {
+            self.minor_hash ^= key;
+        }
+    }
+
     /// True if `m` is an en-passant capture. The captured pawn sits on
     /// `en_passant.pawn_square`, so `m.to` is empty and ordinary capture detection
     /// misses it.
@@ -3288,54 +3390,58 @@ impl GameState {
                 .as_ref()
                 .is_some_and(|ep| m.to.x == ep.square.x && m.to.y == ep.square.y)
     }
-
     pub fn make_move(&mut self, m: &Move) -> UndoMove {
         use crate::search::zobrist::{
-            SIDE_KEY, en_passant_key, material_key, material_key_at, pawn_key,
-            pawn_special_right_key, piece_key,
+            SIDE_KEY, en_passant_key, material_key, material_key_at, pawn_special_right_key,
+            piece_key,
         };
 
         // Push hashes before move (for repetition detection)
         self.hash_stack.push(self.hash);
+        self.nnue_log.push(NnueDelta::new(self.hash));
 
-        // Snapshot the castling hash before the mover leaves the board: precise mode
-        // skips empty rights-squares, so computing it after removal would never XOR
-        // out the mover's own key.
-        let old_castle_hash = self.castling_hash();
-
-        let piece = self.board.remove_piece(&m.from.x, &m.from.y).unwrap();
-        let mut delta = NnueDelta::new(self.hash);
-        delta.push(m.from.x, m.from.y, piece, false);
-        // Update spatial indices: remove moving piece from source square
-        self.spatial_indices.remove(m.from.x, m.from.y);
-
-        // Remove piece from source
-        self.hash ^= piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-
-        // Update correction hashes incrementally
-        if piece.piece_type() == PieceType::Pawn {
-            self.pawn_hash ^= pawn_key(piece.color(), m.from.x, m.from.y);
-        } else {
-            if piece.color() == PlayerColor::White {
-                self.white_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            } else {
-                self.black_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            }
-            if piece.piece_type().is_minor() {
-                self.minor_hash ^= piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            }
+        // The castling hash only changes with a right. It reads the board, so it has to be
+        // taken before the mover leaves.
+        let right_at_stake = self.special_rights.contains(&m.from)
+            || self.special_rights.contains(&m.to)
+            || m.partner_x != crate::moves::NO_PARTNER;
+        if right_at_stake {
+            let old = self.castling_hash();
+            self.hash ^= old;
         }
+
+        let old_keys = Keys {
+            pawn: self.pawn_hash,
+            white_nonpawn: self.white_nonpawn_hash,
+            black_nonpawn: self.black_nonpawn_hash,
+            minor: self.minor_hash,
+            material: self.material_hash,
+        };
+        let piece = self.board.remove_piece(&m.from.x, &m.from.y).unwrap();
+        self.note(m.from, piece, false);
+
+        self.toggle(piece, m.from);
 
         let mut undo_info = UndoMove {
             captured_piece: self.board.get_piece(m.to.x, m.to.y),
             old_en_passant: self.en_passant,
             old_halfmove_clock: self.halfmove_clock,
             old_hash: self.hash_stack.last().copied().unwrap_or(0),
-            special_rights_removed: ArrayVec::new(),
-            old_white_royals: self.white_royals.clone(),
-            old_black_royals: self.black_royals.clone(),
+            rights_lost: 0,
+            id: 0,
+            victim: 0,
+            left: Default::default(),
+            lines_build: self.spatial_indices.build,
+            royal_moved: RoyalChange::Nothing,
+            royal_taken: None,
+            old_keys,
+            old_counts: Counts {
+                material_score: self.material_score,
+                white_pieces: self.white_piece_count,
+                black_pieces: self.black_piece_count,
+                white_pawns: self.white_pawn_count,
+                black_pawns: self.black_pawn_count,
+            },
             old_repetition: self.repetition,
             old_plies_since_rights_loss: self.plies_since_rights_loss,
             old_clock_reset_had_ep: self.clock_reset_had_ep,
@@ -3348,17 +3454,18 @@ impl GameState {
         // Track royal position updates. Keyed on the post-promotion type: a pawn
         // promoting to a royal is a royal arriving at m.to, and m.from holds no royal.
         if m.promotion.unwrap_or(piece.piece_type()).is_royal() {
-            if piece.color() == PlayerColor::White {
-                if let Some(idx) = self.white_royals.iter().position(|&p| p == m.from) {
-                    self.white_royals[idx] = m.to;
-                } else if self.white_royals.len() < 8 {
-                    self.white_royals.push(m.to);
-                }
-            } else if piece.color() == PlayerColor::Black {
-                if let Some(idx) = self.black_royals.iter().position(|&p| p == m.from) {
-                    self.black_royals[idx] = m.to;
-                } else if self.black_royals.len() < 8 {
-                    self.black_royals.push(m.to);
+            let royals = match piece.color() {
+                PlayerColor::White => Some(&mut self.white_royals),
+                PlayerColor::Black => Some(&mut self.black_royals),
+                PlayerColor::Neutral => None,
+            };
+            if let Some(royals) = royals {
+                if let Some(idx) = royals.iter().position(|&p| p == m.from) {
+                    royals[idx] = m.to;
+                    undo_info.royal_moved = RoyalChange::Moved(idx as u8);
+                } else if royals.len() < 8 {
+                    royals.push(m.to);
+                    undo_info.royal_moved = RoyalChange::Added;
                 }
             }
         }
@@ -3366,42 +3473,23 @@ impl GameState {
         // Handle captures
         let is_capture = undo_info.captured_piece.is_some();
 
-        if let Some(captured) = &undo_info.captured_piece {
-            // Remove captured piece (XOR works for both neutral and non-neutral)
-            self.hash ^= piece_key(captured.piece_type(), captured.color(), m.to.x, m.to.y);
-
-            // Update correction hashes incrementally for captured piece
-            if captured.piece_type() == PieceType::Pawn {
-                self.pawn_hash ^= pawn_key(captured.color(), m.to.x, m.to.y);
-            } else {
-                if captured.color() == PlayerColor::White {
-                    self.white_nonpawn_hash ^=
-                        piece_key(captured.piece_type(), captured.color(), m.to.x, m.to.y);
-                } else if captured.color() == PlayerColor::Black {
-                    self.black_nonpawn_hash ^=
-                        piece_key(captured.piece_type(), captured.color(), m.to.x, m.to.y);
-                }
-                if captured.piece_type().is_minor() {
-                    self.minor_hash ^=
-                        piece_key(captured.piece_type(), captured.color(), m.to.x, m.to.y);
-                }
-            }
-
-            // Update spatial indices for captured piece on destination square
-            self.spatial_indices.remove(m.to.x, m.to.y);
+        if let Some(captured) = undo_info.captured_piece {
+            self.toggle(captured, m.to);
 
             // If a royal piece was captured, clear the king position for that side
             // This is critical for has_lost_by_royal_capture() to detect wins
             // If a royal piece was captured, remove from the royals list
             if captured.piece_type().is_royal() {
-                if captured.color() == PlayerColor::White {
-                    if let Some(idx) = self.white_royals.iter().position(|&p| p == m.to) {
-                        self.white_royals.remove(idx);
-                    }
-                } else if captured.color() == PlayerColor::Black
-                    && let Some(idx) = self.black_royals.iter().position(|&p| p == m.to)
+                let royals = match captured.color() {
+                    PlayerColor::White => Some(&mut self.white_royals),
+                    PlayerColor::Black => Some(&mut self.black_royals),
+                    PlayerColor::Neutral => None,
+                };
+                if let Some(royals) = royals
+                    && let Some(idx) = royals.iter().position(|&p| p == m.to)
                 {
-                    self.black_royals.remove(idx);
+                    royals.remove(idx);
+                    undo_info.royal_taken = Some(idx as u8);
                 }
             }
 
@@ -3435,6 +3523,7 @@ impl GameState {
 
         // Handle En Passant capture
         let mut is_ep_capture = false;
+        let log = self.nnue_log.last_mut().expect("pushed above");
         if let Some((ep, captured_pawn)) = self
             .en_passant
             .as_ref()
@@ -3450,7 +3539,7 @@ impl GameState {
             })
         {
             is_ep_capture = true;
-            delta.push(ep.pawn_square.x, ep.pawn_square.y, captured_pawn, false);
+            log.push(ep.pawn_square.x, ep.pawn_square.y, captured_pawn, false);
             // Store the actual captured piece for proper undo restoration
             undo_info.ep_captured_piece = Some(captured_pawn);
             // Remove EP captured pawn
@@ -3512,13 +3601,11 @@ impl GameState {
             self.hash ^= en_passant_key(ep.square.x, ep.square.y);
         }
 
-        // (old_castle_hash pair snapshotted before the mover was removed)
-        self.hash ^= old_castle_hash;
         let mut castling_state_dirty = false;
 
         // Update rights for the moving piece
         if self.special_rights.remove(&m.from) {
-            undo_info.special_rights_removed.push(m.from);
+            undo_info.rights_lost |= LOST_FROM;
 
             if piece.piece_type() == PieceType::Pawn {
                 self.hash ^= pawn_special_right_key(m.from.x, m.from.y);
@@ -3530,7 +3617,7 @@ impl GameState {
         // Update rights for the captured piece
         if is_capture && self.special_rights.remove(&m.to) {
             let captured = undo_info.captured_piece.unwrap();
-            undo_info.special_rights_removed.push(m.to);
+            undo_info.rights_lost |= LOST_TO;
 
             if captured.piece_type() == PieceType::Pawn {
                 self.hash ^= pawn_special_right_key(m.to.x, m.to.y);
@@ -3589,14 +3676,14 @@ impl GameState {
                 m.from.y,
             );
             self.board.set_piece(rook_to_x, m.from.y, rook);
-            delta.push(partner_coord.x, partner_coord.y, rook, false);
-            delta.push(rook_to_x, m.from.y, rook, true);
+            self.note(partner_coord, rook, false);
+            self.note(Coordinate::new(rook_to_x, m.from.y), rook, true);
             self.spatial_indices
                 .remove(partner_coord.x, partner_coord.y);
             self.spatial_indices.add(rook_to_x, m.from.y, rook.packed());
 
             if self.special_rights.remove(&partner_coord) {
-                undo_info.special_rights_removed.push(partner_coord);
+                undo_info.rights_lost |= LOST_PARTNER;
                 castling_state_dirty = true;
             }
         }
@@ -3608,55 +3695,45 @@ impl GameState {
             piece
         };
 
-        // Add piece at destination
-        self.hash ^= piece_key(
-            final_piece.piece_type(),
-            final_piece.color(),
-            m.to.x,
-            m.to.y,
-        );
-        if final_piece.piece_type() == PieceType::Pawn {
-            self.pawn_hash ^= crate::search::zobrist::pawn_key(final_piece.color(), m.to.x, m.to.y);
-        } else {
-            if final_piece.color() == PlayerColor::White {
-                self.white_nonpawn_hash ^= crate::search::zobrist::piece_key(
-                    final_piece.piece_type(),
-                    final_piece.color(),
-                    m.to.x,
-                    m.to.y,
-                );
-            } else {
-                self.black_nonpawn_hash ^= crate::search::zobrist::piece_key(
-                    final_piece.piece_type(),
-                    final_piece.color(),
-                    m.to.x,
-                    m.to.y,
-                );
-            }
-            if final_piece.piece_type().is_minor() {
-                self.minor_hash ^= crate::search::zobrist::piece_key(
-                    final_piece.piece_type(),
-                    final_piece.color(),
-                    m.to.x,
-                    m.to.y,
-                );
-            }
-        }
+        self.toggle(final_piece, m.to);
         if let Some(c) = undo_info.captured_piece {
-            delta.push(m.to.x, m.to.y, c, false);
+            self.note(m.to, c, false);
         }
         self.board.set_piece(m.to.x, m.to.y, final_piece);
-        delta.push(m.to.x, m.to.y, final_piece, true);
-        // Update spatial indices for moved piece on destination square
-        self.spatial_indices
-            .add(m.to.x, m.to.y, final_piece.packed());
+        self.note(m.to, final_piece, true);
+        let (before, after) = (piece.packed(), final_piece.packed());
+        let lines = &mut self.spatial_indices;
+        let id = lines.id_at(m.from.x, m.from.y);
+        let victim = match undo_info.captured_piece {
+            Some(_) => lines.id_at(m.to.x, m.to.y),
+            None => 0,
+        };
+        match undo_info.captured_piece {
+            // A board set up by hand, without its lines: they get what there is.
+            _ if id == 0 || (undo_info.captured_piece.is_some() && victim == 0) => {
+                lines.remove(m.from.x, m.from.y);
+                lines.remove(m.to.x, m.to.y);
+                lines.add(m.to.x, m.to.y, after);
+            }
+            Some(c) => {
+                let pieces = [before, after, c.packed()];
+                undo_info.left = lines.capture(id, victim, m.from, m.to, pieces);
+                (undo_info.id, undo_info.victim) = (id, victim);
+            }
+            None => {
+                undo_info.left = lines.shift(id, m.from, m.to, [before, after]);
+                undo_info.id = id;
+            }
+        }
 
         if castling_state_dirty {
             self.recompute_castling_state();
         }
 
-        let new_castle_hash = self.castling_hash();
-        self.hash ^= new_castle_hash;
+        if right_at_stake {
+            let new = self.castling_hash();
+            self.hash ^= new;
+        }
 
         // Update En Passant state
         self.en_passant = None;
@@ -3705,7 +3782,7 @@ impl GameState {
             piece_type: piece.piece_type(),
         });
         self.plies_from_null += 1;
-        self.plies_since_rights_loss = if undo_info.special_rights_removed.is_empty() {
+        self.plies_since_rights_loss = if undo_info.rights_lost == 0 {
             self.plies_since_rights_loss.saturating_add(1)
         } else {
             0
@@ -3745,14 +3822,11 @@ impl GameState {
             }
         }
 
-        delta.after = self.hash;
-        self.nnue_log.push(delta);
+        self.nnue_log.last_mut().expect("pushed above").after = self.hash;
         undo_info
     }
 
     pub fn undo_move(&mut self, m: &Move, undo: UndoMove) {
-        use crate::search::zobrist::{material_key, material_key_at, pawn_key, piece_key};
-
         // Restore hashes
         self.hash_stack.pop();
         self.hash = undo.old_hash;
@@ -3767,147 +3841,54 @@ impl GameState {
         // Revert piece move
         // Get the piece from the 'to' square
         let mut piece = self.board.remove_piece(&m.to.x, &m.to.y).unwrap();
-        // Update spatial indices: remove piece from destination square
-        self.spatial_indices.remove(m.to.x, m.to.y);
+        let after = piece.packed();
 
-        if piece.piece_type() == PieceType::Pawn {
-            self.pawn_hash ^= pawn_key(piece.color(), m.to.x, m.to.y);
-        } else {
-            if piece.color() == PlayerColor::White {
-                self.white_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.to.x, m.to.y);
-            } else {
-                self.black_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.to.x, m.to.y);
-            }
-            if piece.piece_type().is_minor() {
-                self.minor_hash ^= piece_key(piece.piece_type(), piece.color(), m.to.x, m.to.y);
-            }
-        }
-
-        // Handle Promotion Revert
+        // Everything derived from the pieces is as it was stored.
+        let (k, c) = (undo.old_keys, undo.old_counts);
+        self.pawn_hash = k.pawn;
+        self.white_nonpawn_hash = k.white_nonpawn;
+        self.black_nonpawn_hash = k.black_nonpawn;
+        self.minor_hash = k.minor;
+        self.material_hash = k.material;
+        self.material_score = c.material_score;
+        self.white_piece_count = c.white_pieces;
+        self.black_piece_count = c.black_pieces;
+        self.white_pawn_count = c.white_pawns;
+        self.black_pawn_count = c.black_pawns;
         if m.promotion.is_some() {
-            // Convert back to pawn: Remove promo type, Add pawn type
-            self.material_hash = self.material_hash.wrapping_sub(material_key_at(
-                piece.piece_type(),
-                piece.color(),
-                m.to.x,
-                m.to.y,
-            ));
-            self.material_hash = self
-                .material_hash
-                .wrapping_add(material_key(PieceType::Pawn, piece.color()));
-
-            // Convert back to pawn
-            let pawn_val = self.get_piece_value(PieceType::Pawn, piece.color());
-            let promo_val = self.get_piece_value(piece.piece_type(), piece.color());
-
-            if piece.color() == PlayerColor::White {
-                self.material_score -= promo_val;
-                self.material_score += pawn_val;
-                self.white_pawn_count = self.white_pawn_count.saturating_add(1);
-            } else {
-                self.material_score += promo_val;
-                self.material_score -= pawn_val;
-                self.black_pawn_count = self.black_pawn_count.saturating_add(1);
-            }
-            self.total_phase = undo.old_total_phase;
             piece = Piece::new(PieceType::Pawn, piece.color());
         }
 
         // Move back to 'from'
         self.board.set_piece(m.from.x, m.from.y, piece);
-        // Update spatial indices for moved piece back on source square
-        self.spatial_indices.add(m.from.x, m.from.y, piece.packed());
-
-        if piece.piece_type() == PieceType::Pawn {
-            self.pawn_hash ^= pawn_key(piece.color(), m.from.x, m.from.y);
-        } else {
-            if piece.color() == PlayerColor::White {
-                self.white_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            } else {
-                self.black_nonpawn_hash ^=
-                    piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            }
-            if piece.piece_type().is_minor() {
-                self.minor_hash ^= piece_key(piece.piece_type(), piece.color(), m.from.x, m.from.y);
-            }
-        }
-
+        let before = piece.packed();
         if let Some(captured) = undo.captured_piece {
-            // Restore material hash
-            if captured.color() != PlayerColor::Neutral {
-                self.material_hash = self.material_hash.wrapping_add(material_key_at(
-                    captured.piece_type(),
-                    captured.color(),
-                    m.to.x,
-                    m.to.y,
-                ));
-            }
-
-            // Only update piece counts and material for non-neutral pieces
-            if captured.color() != PlayerColor::Neutral {
-                let value = self.get_piece_value(captured.piece_type(), captured.color());
-                if captured.color() == PlayerColor::White {
-                    self.material_score += value;
-                    self.white_piece_count = self.white_piece_count.saturating_add(1);
-                    if captured.piece_type() == PieceType::Pawn {
-                        self.white_pawn_count = self.white_pawn_count.saturating_add(1);
-                    }
-                } else {
-                    self.material_score -= value;
-                    self.black_piece_count = self.black_piece_count.saturating_add(1);
-                    if captured.piece_type() == PieceType::Pawn {
-                        self.black_pawn_count = self.black_pawn_count.saturating_add(1);
-                    }
-                }
-            }
             self.board.set_piece(m.to.x, m.to.y, captured);
-            // Update spatial indices for restored captured piece
-            self.spatial_indices.add(m.to.x, m.to.y, captured.packed());
-
-            if captured.piece_type() == PieceType::Pawn {
-                self.pawn_hash ^=
-                    crate::search::zobrist::pawn_key(captured.color(), m.to.x, m.to.y);
-            } else {
-                if captured.color() == PlayerColor::White {
-                    self.white_nonpawn_hash ^= crate::search::zobrist::piece_key(
-                        captured.piece_type(),
-                        captured.color(),
-                        m.to.x,
-                        m.to.y,
-                    );
-                } else if captured.color() == PlayerColor::Black {
-                    self.black_nonpawn_hash ^= crate::search::zobrist::piece_key(
-                        captured.piece_type(),
-                        captured.color(),
-                        m.to.x,
-                        m.to.y,
-                    );
-                }
-                if captured.piece_type().is_minor() {
-                    self.minor_hash ^= crate::search::zobrist::piece_key(
-                        captured.piece_type(),
-                        captured.color(),
-                        m.to.x,
-                        m.to.y,
-                    );
+        }
+        let lines = &mut self.spatial_indices;
+        match undo.captured_piece {
+            _ if undo.id == 0 || undo.lines_build != lines.build => {
+                lines.remove(m.to.x, m.to.y);
+                lines.add(m.from.x, m.from.y, before);
+                if let Some(captured) = undo.captured_piece {
+                    lines.add(m.to.x, m.to.y, captured.packed());
                 }
             }
+            Some(captured) => {
+                let pieces = [before, after, captured.packed()];
+                lines.release(undo.id, undo.victim, m.from, m.to, pieces, &undo.left);
+            }
+            None => lines.unshift(undo.id, m.from, m.to, [before, after], &undo.left),
         }
 
         // Handle En Passant capture undo - use the stored captured piece
         if let Some(captured_pawn) = undo.ep_captured_piece
             && let Some(ep) = &undo.old_en_passant
         {
-            // Restore the captured piece (could be a pawn or promoted piece)
             self.board
                 .set_piece(ep.pawn_square.x, ep.pawn_square.y, captured_pawn);
             self.spatial_indices
                 .add(ep.pawn_square.x, ep.pawn_square.y, captured_pawn.packed());
-
-            self.ep_victim_bookkeeping(captured_pawn, ep.pawn_square.x, ep.pawn_square.y, false);
         }
 
         // Handle Castling Revert
@@ -3927,36 +3908,6 @@ impl GameState {
                         self.spatial_indices.remove(rook_to_x, m.from.y);
                         self.spatial_indices
                             .add(partner_coord.x, partner_coord.y, rook.packed());
-
-                        // Revert non-pawn hash for rook
-                        if rook.color() == PlayerColor::White {
-                            self.white_nonpawn_hash ^=
-                                piece_key(rook.piece_type(), rook.color(), rook_to_x, m.from.y);
-                            self.white_nonpawn_hash ^= piece_key(
-                                rook.piece_type(),
-                                rook.color(),
-                                partner_coord.x,
-                                partner_coord.y,
-                            );
-                        } else {
-                            self.black_nonpawn_hash ^=
-                                piece_key(rook.piece_type(), rook.color(), rook_to_x, m.from.y);
-                            self.black_nonpawn_hash ^= piece_key(
-                                rook.piece_type(),
-                                rook.color(),
-                                partner_coord.x,
-                                partner_coord.y,
-                            );
-                        }
-                        // From/to swapped: XOR self-inverts either way, but the
-                        // material add/sub only reverses with the operands flipped.
-                        self.castling_partner_aux_hashes(
-                            rook,
-                            rook_to_x,
-                            m.from.y,
-                            partner_coord.x,
-                            partner_coord.y,
-                        );
                     }
                 }
             }
@@ -3964,13 +3915,30 @@ impl GameState {
 
         // Restore state
         self.en_passant = undo.old_en_passant;
-        // Re-insert removed special rights instead of restoring entire HashSet
-        for coord in undo.special_rights_removed {
-            self.special_rights.insert(coord);
+        if undo.rights_lost & LOST_FROM != 0 {
+            self.special_rights.insert(m.from);
         }
-        // Restore royal positions
-        self.white_royals = undo.old_white_royals;
-        self.black_royals = undo.old_black_royals;
+        if undo.rights_lost & LOST_TO != 0 {
+            self.special_rights.insert(m.to);
+        }
+        if undo.rights_lost & LOST_PARTNER != 0 {
+            (self.special_rights).insert(Coordinate::new(m.partner_x, m.from.y));
+        }
+        let (own, other) = if self.turn == PlayerColor::White {
+            (&mut self.white_royals, &mut self.black_royals)
+        } else {
+            (&mut self.black_royals, &mut self.white_royals)
+        };
+        if let Some(idx) = undo.royal_taken {
+            other.insert(idx as usize, m.to);
+        }
+        match undo.royal_moved {
+            RoyalChange::Nothing => {}
+            RoyalChange::Moved(idx) => own[idx as usize] = m.from,
+            RoyalChange::Added => {
+                own.pop();
+            }
+        }
         self.halfmove_clock = undo.old_halfmove_clock;
         self.repetition = undo.old_repetition;
         self.plies_since_rights_loss = undo.old_plies_since_rights_loss;

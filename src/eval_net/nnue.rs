@@ -161,7 +161,9 @@ fn promo_band(game: &GameState, y: i64, p: Piece) -> Option<usize> {
 #[inline(always)]
 fn pawn_feature(white_view: bool, ax: i64, x: i64, p: Piece, band: usize) -> u16 {
     let own = (p.color() == PlayerColor::White) == white_view;
-    (NUM_BOARD + (usize::from(!own) * PROMO_BANDS + band) * AXIS + bucket_fast(x.saturating_sub(ax))) as u16
+    (NUM_BOARD
+        + (usize::from(!own) * PROMO_BANDS + band) * AXIS
+        + bucket_fast(x.saturating_sub(ax))) as u16
 }
 
 /// Calls `f` with every sparse feature of `view`; false when `view` has no royal.
@@ -269,7 +271,10 @@ unsafe fn crelu_bytes_avx2(acc: &[i16; ACC], out: &mut [u8]) {
             );
             // packus works per 128-bit lane; the permute restores the order.
             let v = _mm256_permute4x64_epi64(_mm256_packus_epi16(lo, hi), 0b11_01_10_00);
-            _mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, _mm256_min_epu8(v, max));
+            _mm256_storeu_si256(
+                out.as_mut_ptr().add(i) as *mut __m256i,
+                _mm256_min_epu8(v, max),
+            );
         }
     }
 }
@@ -362,7 +367,9 @@ impl Nnue {
         let n = n_rows * ACC;
         let i16s = |at: usize, len: usize| -> Result<Vec<i16>, &'static str> {
             let b = data.get(at..at + 2 * len).ok_or("short read (i16[])")?;
-            Ok(b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
+            Ok(b.chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect())
         };
         let mut ft_w = i16s(ft, n)?;
         if listed {
@@ -399,7 +406,13 @@ impl Nnue {
     }
 
     /// Rebuilds the views not `done` from every piece, in one pass over the board.
-    fn refresh(&self, game: &GameState, anchors: [(i64, i64); 2], done: [bool; 2], acc: &mut [[i16; ACC]; 2]) {
+    fn refresh(
+        &self,
+        game: &GameState,
+        anchors: [(i64, i64); 2],
+        done: [bool; 2],
+        acc: &mut [[i16; ACC]; 2],
+    ) {
         let mut feats = [[0u16; CHUNK]; 2];
         let mut n = 0;
         for v in 0..2 {
@@ -469,7 +482,7 @@ impl Nnue {
                         let mut ops = [[0u16; 12 * MAX_BACK]; 2];
                         let mut n = [0usize; 2];
                         for d in &game.nnue_log[k..ply] {
-                            for &(x, y, p, added) in &d.ops[..d.n as usize] {
+                            for &(x, y, p, added) in &d.ops {
                                 let p = Piece::from_packed(p);
                                 let s = usize::from(!added);
                                 if let Some(f) = feature(v == 0, anchors[v], x, y, p) {
@@ -639,9 +652,15 @@ fn load(id: u8, name: &str, bytes: &[u8]) -> Option<Nnue> {
 pub static NNUE: Lazy<Option<Nnue>> = Lazy::new(|| load(0, "nnue.bin", NNUE_BYTES));
 
 /// Board nets trained on one variant's games, blended with that variant's own evaluator.
-static CHESS_NNUE: Lazy<Option<Nnue>> = Lazy::new(|| load(1, "chess_nnue.bin", include_bytes!("chess_nnue.bin")));
-static OBSTOCEAN_NNUE: Lazy<Option<Nnue>> =
-    Lazy::new(|| load(2, "obstocean_nnue.bin", include_bytes!("obstocean_nnue.bin")));
+static CHESS_NNUE: Lazy<Option<Nnue>> =
+    Lazy::new(|| load(1, "chess_nnue.bin", include_bytes!("chess_nnue.bin")));
+static OBSTOCEAN_NNUE: Lazy<Option<Nnue>> = Lazy::new(|| {
+    load(
+        2,
+        "obstocean_nnue.bin",
+        include_bytes!("obstocean_nnue.bin"),
+    )
+});
 
 /// The board net of a specialized evaluator and its share of the score, in percent.
 pub fn variant_nnue(kind: EvalKind) -> Option<(&'static Nnue, i32)> {
@@ -691,7 +710,10 @@ mod tests {
         }
         blob.extend_from_slice(&schema_hash().to_le_bytes());
         blob.extend_from_slice(&1.0f32.to_le_bytes());
-        blob.resize(blob.len() + 16 * HEAD_IN + 16 * 4 + 16 * 16 + 16 * 4 + 16 + 4, 0);
+        blob.resize(
+            blob.len() + 16 * HEAD_IN + 16 * 4 + 16 * 16 + 16 * 4 + 16 + 4,
+            0,
+        );
         let head = EvalNetWeights::from_bytes(&blob, HEAD_IN, schema_hash()).unwrap();
         Nnue {
             id: 0,
@@ -711,11 +733,19 @@ mod tests {
         let net = random_net();
         let mut seed = 12345u64;
         let mut rnd = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((seed >> 33) as usize) % n.max(1)
         };
         let mut checked = 0;
-        for variant in [Variant::Classical, Variant::CoaIP, Variant::Palace, Variant::Knightline, Variant::Space] {
+        for variant in [
+            Variant::Classical,
+            Variant::CoaIP,
+            Variant::Palace,
+            Variant::Knightline,
+            Variant::Space,
+        ] {
             let mut g = GameState::default();
             g.setup_variant(variant);
             let mut path = Vec::new();
@@ -771,7 +801,13 @@ mod tests {
                 *v = next(4095) as i16 - 2047;
             }
             let bytes: Vec<u8> = (0..2 * ACC)
-                .map(|_| if round == 0 { QA as u8 } else { next(QA as u32 + 1) as u8 })
+                .map(|_| {
+                    if round == 0 {
+                        QA as u8
+                    } else {
+                        next(QA as u32 + 1) as u8
+                    }
+                })
                 .collect();
             let split = forward_split(&n.head, &n.head_l1, &x, &bytes, None);
             for (o, &b) in x[DENSE..].iter_mut().zip(&bytes) {
@@ -811,18 +847,29 @@ mod timing {
         x[..DENSE].copy_from_slice(&dense);
         let t = std::time::Instant::now();
         for _ in 0..it {
-            std::hint::black_box(super::super::inference::forward(&n.head, std::hint::black_box(&x[..HEAD_IN])));
+            std::hint::black_box(super::super::inference::forward(
+                &n.head,
+                std::hint::black_box(&x[..HEAD_IN]),
+            ));
         }
         println!("head {:?}/eval", t.elapsed() / it);
         let t = std::time::Instant::now();
         for _ in 0..it {
-            std::hint::black_box(super::super::net_inputs(std::hint::black_box(&g), &fc, DENSE, true));
+            std::hint::black_box(super::super::net_inputs(
+                std::hint::black_box(&g),
+                &fc,
+                DENSE,
+                true,
+            ));
         }
         println!("net_inputs {:?}/eval", t.elapsed() / it);
         let t = std::time::Instant::now();
         for _ in 0..it {
             std::hint::black_box(n.evaluate_dense(std::hint::black_box(&g), Some(&fc), &dense));
         }
-        println!("evaluate_dense, cached accumulators {:?}/eval", t.elapsed() / it);
+        println!(
+            "evaluate_dense, cached accumulators {:?}/eval",
+            t.elapsed() / it
+        );
     }
 }
