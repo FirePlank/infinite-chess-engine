@@ -252,9 +252,10 @@ struct ServeEngine {
 }
 
 impl ServeEngine {
-    fn spawn(bin: &str, verbose: bool) -> std::io::Result<ServeEngine> {
+    fn spawn(bin: &str, verbose: bool, tune: &str) -> std::io::Result<ServeEngine> {
         let mut child = Command::new(bin)
             .env("RAYON_NUM_THREADS", "1")
+            .env("TUNE", tune)
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1410,6 +1411,7 @@ fn play_game(
     seeds: Vec<u64>,
     book: &[String],
 ) -> GameOutcome {
+    TUNE_SEED.set(seeds[0]);
     let mut game = with_variant_bounds(variant, || {
         let mut game = GameState::new();
         match &config.custom_icn {
@@ -1700,7 +1702,11 @@ fn play_game(
                 (false, false) => &mut old_engine,
             };
             if slot.is_none() {
-                match ServeEngine::spawn(bin, config.verbose) {
+                match ServeEngine::spawn(
+                    &config.new_bin,
+                    config.verbose,
+                    &format!("{}:{}", seeds[0], if is_new_turn { "+" } else { "-" }),
+                ) {
                     Ok(e) => *slot = Some(e),
                     Err(e) => {
                         if USER_STOP.load(Ordering::SeqCst) {
@@ -2336,6 +2342,8 @@ fn get_board_setup_icn(game: &GameState) -> String {
     }
 }
 
+thread_local!(static TUNE_SEED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+
 fn generate_icn(
     variant: &Variant,
     move_log: &[String],
@@ -2351,6 +2359,7 @@ fn generate_icn(
     icn.push_str(&format!("[Variant \"{}\"] ", variant.to_str()));
     icn.push_str(&format!("[Result \"{}\"] ", result_str));
     icn.push_str(&format!("[TimeControl \"{}\"] ", config.tc));
+    icn.push_str(&format!("[Tune \"{}\"] ", TUNE_SEED.get()));
 
     let white = if new_plays_white {
         "Apeiron New"

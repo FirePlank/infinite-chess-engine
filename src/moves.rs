@@ -3611,7 +3611,8 @@ fn generate_sliding_moves_impl(
                     // 4. Final Filtering & Cache Storage
                     let mut shared_targets = Vec::with_capacity(dist_counts.len());
                     // Always add short-range wiggle room targets (up to max_dist)
-                    for d in 1..=ENEMY_WIGGLE {
+                    let near = ENEMY_WIGGLE + i64::from(crate::eval_net::nnue::switched(1));
+                    for d in 1..=near {
                         if d <= max_dist {
                             shared_targets.push(d);
                         }
@@ -3673,7 +3674,7 @@ fn generate_sliding_moves_impl(
 
                 // Tight generation: past short range, non-king-aligned quiet
                 // destinations count against the per-ray cap, and none past its radius.
-                if ray_cap > 0 && d > ENEMY_WIGGLE && raw & CAP_EXEMPT == 0 {
+                if ray_cap > 0 && d > ENEMY_WIGGLE + i64::from(crate::eval_net::nnue::switched(1)) && raw & CAP_EXEMPT == 0 {
                     let king_aligned = ek_ref.is_some_and(|ek| {
                         let ax = ek.x - sq_x;
                         let ay = ek.y - sq_y;

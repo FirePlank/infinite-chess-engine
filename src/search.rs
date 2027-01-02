@@ -6394,6 +6394,19 @@ fn quiescence(
             }
         }
 
+        // Where the two best fresh captures did not help, others will not.
+        if !in_check
+            && is_capture
+            && !is_recapture
+            && !captures_royal_for_win
+            && m.promotion.is_none()
+            && legal_moves >= 2
+            && !is_loss(best_value)
+            && crate::eval_net::nnue::switched(0)
+        {
+            continue;
+        }
+
         let fast_legal = game.is_legal_fast(m, in_check);
 
         // Quiescence probes the table at every node and is about half of them, so

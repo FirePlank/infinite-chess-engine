@@ -1,12 +1,12 @@
 {
-  "name": "750_fast",
-  "old": "d6a9b4a0",
-  "games": 120000,
+  "name": "switch3",
+  "old": "4914a610",
+  "games": 30000,
   "shards": 38,
   "variants": "Classical,Classical_Plus,CoaIP,CoaIP_HO,CoaIP_NO,CoaIP_RO,Confined_Classical,Core,Knightline,Palace,Pawndard,Scattered_Leapers,Space,Space_Classic,Standarch",
-  "tc": "3+0.03",
+  "tc": "10+0.1",
   "elo0": 0,
   "elo1": 5,
   "adjudication": 0,
-  "book_plies": 12
+  "book_plies": 8
 }

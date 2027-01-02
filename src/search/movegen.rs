@@ -1273,7 +1273,7 @@ impl StagedMoveGen {
             // so cap candidates per ray there; full width at deep nodes.
             let tight = self.depth <= TIGHT_GEN_DEPTH;
             if tight {
-                crate::moves::set_quiet_ray_cap(TIGHT_GEN_RAY_CAP);
+                crate::moves::set_quiet_ray_cap(if crate::eval_net::nnue::switched(2) { 5 } else { TIGHT_GEN_RAY_CAP });
             }
             get_quiet_moves_into(&game.board, game.turn, &ctx, quiets);
             if tight {
